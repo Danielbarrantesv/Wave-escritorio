@@ -1441,7 +1441,12 @@ function showContextMenu(e, songId) {
     }
     if (song.id < 0) {
         const iconPlay = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
-        menu.innerHTML = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
+        const iconCopy = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>';
+        const nSel = selectedSongIds.size > 0 ? selectedSongIds.size : 1;
+        const copyLabel = nSel > 1 ? `Copiar ${nSel} canciones a la computadora` : 'Copiar a la computadora';
+        let items = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
+        items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc()">${iconCopy}<span>${copyLabel}</span></div>`;
+        menu.innerHTML = items;
         positionMenu(menu, e.clientX, e.clientY);
         return;
     }
