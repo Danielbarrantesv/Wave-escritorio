@@ -1429,6 +1429,16 @@ function showContextMenu(e, songId) {
     const menu = document.getElementById('context-menu');
     const song = allSongs.find(s => s.id === songId);
     if (!song) return;
+    if (phoneLinkState.connected && phoneLinkState.active) {
+        const iconPlay = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+        const iconCopy = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>';
+        const copyLabel = n > 1 ? `Copiar ${n} canciones a la computadora` : 'Copiar a la computadora';
+        let items = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
+        items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc()">${iconCopy}<span>${copyLabel}</span></div>`;
+        menu.innerHTML = items;
+        positionMenu(menu, e.clientX, e.clientY);
+        return;
+    }
     if (song.id < 0) {
         const iconPlay = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
         menu.innerHTML = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
@@ -3313,4 +3323,19 @@ async function disconnectPhone() {
     await loadSongs();
     await loadPlaylists();
     renderRecentSlider();
+}
+
+
+async function copyPhoneSongsToPc() {
+    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : [];
+    if (ids.length === 0) return;
+    try {
+        const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
+        if (res && res.success && res.count > 0) {
+            showToast('Copia exitosa', `Se copiaron ${res.count} canciones a ${res.folder}`, '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>');
+            await loadSongs();
+        }
+    } catch (e) {
+        await modalAlert('Error', e.message || String(e));
+    }
 }
