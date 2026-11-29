@@ -1,0 +1,320 @@
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Windows;
+using Wave.Windows.Models;
+
+namespace Wave.Windows.Services;
+
+public sealed class PcRemoteService : IDisposable
+{
+    public const int DefaultPort = 45456;
+    public const int DiscoveryPort = 45457;
+
+    private readonly PlaybackController _playback;
+    private readonly AudioEngine _engine;
+    private readonly ILibraryService _library;
+    private readonly PhoneLinkService _phoneLink;
+    private readonly HttpClient _http = new() { Timeout = TimeSpan.FromSeconds(5) };
+
+    private TcpListener? _listener;
+    private UdpClient? _udpClient;
+    private CancellationTokenSource? _cts;
+    private string _code = "";
+    private string _connectedControllerName = "";
+    private bool _disposed;
+
+    public bool IsEnabled { get; private set; }
+    public string Code => _code;
+    public string ConnectedControllerName => _connectedControllerName;
+
+    public event EventHandler? StatusChanged;
+
+    public PcRemoteService(PlaybackController playback, AudioEngine engine, ILibraryService library, PhoneLinkService phoneLink)
+    {
+        _playback = playback;
+        _engine = engine;
+        _library = library;
+        _phoneLink = phoneLink;
+        RegenerateCode();
+    }
+
+    public void RegenerateCode()
+    {
+        _code = RandomNumberGenerator.GetInt32(100000, 1000000).ToString();
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    public void SetEnabled(bool enabled)
+    {
+        if (IsEnabled == enabled) return;
+        IsEnabled = enabled;
+        if (IsEnabled) StartServer();
+        else StopServer();
+        StatusChanged?.Invoke(this, EventArgs.Empty);
+    }
+
+    private void StartServer()
+    {
+        StopServer();
+        _cts = new CancellationTokenSource();
+        try
+        {
+            _listener = new TcpListener(IPAddress.Any, DefaultPort);
+            _listener.Start();
+            Task.Run(() => ListenTcpLoop(_cts.Token));
+        }
+        catch (Exception ex)
+        {
+            WaveLogger.Error("Failed to start PcRemoteService TCP listener", ex);
+        }
+
+        try
+        {
+            _udpClient = new UdpClient(new IPEndPoint(IPAddress.Any, DiscoveryPort));
+            Task.Run(() => ListenUdpLoop(_cts.Token));
+        }
+        catch (Exception ex)
+        {
+            WaveLogger.Error("Failed to start PcRemoteService UDP listener", ex);
+        }
+    }
+
+    private void StopServer()
+    {
+        try { _cts?.Cancel(); } catch { }
+        try { _listener?.Stop(); } catch { }
+        try { _udpClient?.Close(); } catch { }
+        _listener = null;
+        _udpClient = null;
+        _cts = null;
+    }
+
+    private async Task ListenTcpLoop(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && _listener != null)
+        {
+            try
+            {
+                var client = await _listener.AcceptSocketAsync(ct);
+                _ = Task.Run(() => HandleClient(client, ct));
+            }
+            catch
+            {
+                if (ct.IsCancellationRequested) break;
+            }
+        }
+    }
+
+    private async Task ListenUdpLoop(CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested && _udpClient != null)
+        {
+            try
+            {
+                var res = await _udpClient.ReceiveAsync(ct);
+                var msg = Encoding.UTF8.GetString(res.Buffer).Trim();
+                if (msg.StartsWith("WAVE_PC_DISCOVER_V1|", StringComparison.Ordinal))
+                {
+                    var candidate = msg.SubstringAfter("WAVE_PC_DISCOVER_V1|").Trim();
+                    if (IsEnabled && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(candidate), Encoding.UTF8.GetBytes(_code)))
+                    {
+                        var replyStr = $"WAVE_PC_HERE_V1|{DefaultPort}|{Environment.MachineName}";
+                        var replyBytes = Encoding.UTF8.GetBytes(replyStr);
+                        await _udpClient.SendAsync(replyBytes, replyBytes.Length, res.RemoteEndPoint);
+                    }
+                }
+            }
+            catch
+            {
+                if (ct.IsCancellationRequested) break;
+            }
+        }
+    }
+
+    private async Task HandleClient(Socket socket, CancellationToken ct)
+    {
+        using (socket)
+        {
+            try
+            {
+                socket.ReceiveTimeout = 10000;
+                socket.SendTimeout = 10000;
+                var rawIn = new NetworkStream(socket, false);
+                var reader = new StreamReader(rawIn, Encoding.ASCII);
+                var reqLine = await reader.ReadLineAsync();
+                if (string.IsNullOrEmpty(reqLine)) return;
+
+                var parts = reqLine.Split(' ');
+                if (parts.Length < 2) return;
+                var method = parts[0].ToUpperInvariant();
+                var target = parts[1];
+
+                var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                string? line;
+                while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync()))
+                {
+                    var idx = line.IndexOf(':');
+                    if (idx > 0) headers[line.Substring(0, idx).Trim()] = line.Substring(idx + 1).Trim();
+                }
+
+                int contentLength = 0;
+                if (headers.TryGetValue("Content-Length", out var clStr)) int.TryParse(clStr, out contentLength);
+
+                var qIdx = target.IndexOf('?');
+                var path = (qIdx >= 0 ? target.Substring(0, qIdx) : target).ToLowerInvariant();
+                var query = qIdx >= 0 ? System.Web.HttpUtility.ParseQueryString(target.Substring(qIdx + 1)) : System.Web.HttpUtility.ParseQueryString(string.Empty);
+
+                var remoteIp = ((IPEndPoint?)socket.RemoteEndPoint)?.Address.ToString() ?? "";
+                if (remoteIp.StartsWith("::ffff:")) remoteIp = remoteIp.Substring(7);
+
+                var writer = new StreamWriter(rawIn, new UTF8Encoding(false)) { AutoFlush = true };
+
+                if (path == "/ping")
+                {
+                    SendHttpJson(writer, 200, new { service = "wave-pc-remote", version = 1, device = Environment.MachineName, enabled = IsEnabled });
+                    return;
+                }
+
+                var providedCode = headers.TryGetValue("X-Wave-Code", out var c1) ? c1 : query["code"];
+                if (!IsEnabled || string.IsNullOrEmpty(providedCode) || !CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(providedCode), Encoding.UTF8.GetBytes(_code)))
+                {
+                    SendHttpJson(writer, 401, new { error = "unauthorized" });
+                    return;
+                }
+
+                if (path == "/remote/pair")
+                {
+                    _connectedControllerName = query["device"] ?? "Android";
+                    StatusChanged?.Invoke(this, EventArgs.Empty);
+                    SendHttpJson(writer, 200, new { ok = true, device = Environment.MachineName });
+                    return;
+                }
+                if (path == "/remote/state")
+                {
+                    SendHttpJson(writer, 200, RunOnUi(() => new
+                    {
+                        isPlaying = _playback.IsPlaying,
+                        positionMs = _playback.PositionMs,
+                        durationMs = _playback.DurationMs,
+                        isShuffle = _playback.IsShuffle,
+                        repeatOne = _playback.RepeatOne,
+                        volume = _engine.Volume,
+                        queueCount = _playback.Queue.Count,
+                        currentIndex = _playback.CurrentIndex,
+                        pcName = Environment.MachineName,
+                        song = _playback.CurrentSong
+                    }));
+                    return;
+                }
+                if (path == "/remote/songs")
+                {
+                    SendHttpJson(writer, 200, _library.GetAllSongs());
+                    return;
+                }
+                if (path.StartsWith("/remote/art/"))
+                {
+                    var idStr = path.Replace("/remote/art/", "").Split('/')[0];
+                    if (long.TryParse(idStr, out var songId))
+                    {
+                        var song = _library.GetAllSongs().FirstOrDefault(s => s.Id == songId);
+                        if (song != null && !string.IsNullOrEmpty(song.ArtUri) && File.Exists(song.ArtUri))
+                        {
+                            var bytes = File.ReadAllBytes(song.ArtUri);
+                            await writer.WriteAsync($"HTTP/1.1 200 OK\r\nContent-Type: image/jpeg\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
+                            await writer.FlushAsync();
+                            await rawIn.WriteAsync(bytes, 0, bytes.Length);
+                            await rawIn.FlushAsync();
+                            return;
+                        }
+                    }
+                    SendHttpJson(writer, 404, new { error = "not_found" });
+                    return;
+                }
+
+                // Commands
+                if (path == "/remote/play") { RunOnUi(() => _playback.Play()); SendHttpJson(writer, 200, new { ok = true }); return; }
+                if (path == "/remote/pause") { RunOnUi(() => _playback.Pause()); SendHttpJson(writer, 200, new { ok = true }); return; }
+                if (path == "/remote/toggle") { RunOnUi(() => { if (_playback.IsPlaying) _playback.Pause(); else _playback.Play(); }); SendHttpJson(writer, 200, new { ok = true }); return; }
+                if (path == "/remote/next") { RunOnUi(() => _playback.SkipToNext()); SendHttpJson(writer, 200, new { ok = true }); return; }
+                if (path == "/remote/prev") { RunOnUi(() => _playback.SkipToPrevious()); SendHttpJson(writer, 200, new { ok = true }); return; }
+                if (path == "/remote/shuffle") { RunOnUi(() => _playback.ToggleShuffle()); SendHttpJson(writer, 200, new { ok = true }); return; }
+                if (path == "/remote/repeat") { RunOnUi(() => _playback.ToggleRepeatOne()); SendHttpJson(writer, 200, new { ok = true }); return; }
+                if (path == "/remote/seek")
+                {
+                    if (long.TryParse(query["positionMs"], out var pos)) RunOnUi(() => _playback.Seek(pos));
+                    SendHttpJson(writer, 200, new { ok = true });
+                    return;
+                }
+                if (path == "/remote/volume")
+                {
+                    if (float.TryParse(query["volume"], System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var vol))
+                        RunOnUi(() => _engine.Volume = vol);
+                    SendHttpJson(writer, 200, new { ok = true });
+                    return;
+                }
+                if (path == "/remote/playsong")
+                {
+                    long songId = long.TryParse(query["songId"], out var sId) ? sId : 0;
+                    if (songId != 0)
+                    {
+                        RunOnUi(() =>
+                        {
+                            var all = _library.GetAllSongs().ToList();
+                            var idx = all.FindIndex(s => s.Id == songId);
+                            if (idx >= 0) _playback.SetQueue(all, idx, autoPlay: true);
+                        });
+                    }
+                    SendHttpJson(writer, 200, new { ok = true });
+                    return;
+                }
+
+                SendHttpJson(writer, 404, new { error = "not_found" });
+            }
+            catch (Exception ex)
+            {
+                WaveLogger.Error("Error handling remote client socket", ex);
+            }
+        }
+    }
+
+    private static void SendHttpJson(StreamWriter writer, int status, object data)
+    {
+        try
+        {
+            var json = JsonSerializer.Serialize(data, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            var bytes = Encoding.UTF8.GetBytes(json);
+            writer.Write($"HTTP/1.1 {status} OK\r\nContent-Type: application/json; charset=utf-8\r\nContent-Length: {bytes.Length}\r\nConnection: close\r\n\r\n");
+            writer.Write(json);
+            writer.Flush();
+        }
+        catch { }
+    }
+
+    private static T RunOnUi<T>(Func<T> action) => Application.Current.Dispatcher.Invoke(action);
+    private static void RunOnUi(Action action) => Application.Current.Dispatcher.Invoke(action);
+
+    public async Task NotifyConnectedPhoneAsync(bool attach)
+    {
+        if (!_phoneLink.IsConnected || string.IsNullOrEmpty(_phoneLink.Host)) return;
+        try
+        {
+            var url = attach
+                ? $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-attach?code={_phoneLink.Code}&pcPort={DefaultPort}&remoteCode={_code}&pcName={Uri.EscapeDataString(Environment.MachineName)}"
+                : $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-detach?code={_phoneLink.Code}";
+            using var req = new HttpRequestMessage(HttpMethod.Get, url);
+            await _http.SendAsync(req);
+        }
+        catch { }
+    }
+
+    public void Dispose()
+    {
+        if (_disposed) return;
+        _disposed = true;
+        StopServer();
+    }
+}
