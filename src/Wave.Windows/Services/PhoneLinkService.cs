@@ -38,6 +38,7 @@ public sealed class PhoneLinkService
     public string Host { get; private set; } = "";
     public int Port { get; private set; } = DefaultHttpPort;
     private string _code = "";
+    public string CurrentCode => _code;
 
     public event EventHandler? StateChanged;
 
