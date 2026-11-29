@@ -120,7 +120,7 @@ public sealed class PcRemoteService : IDisposable
                 var msg = Encoding.UTF8.GetString(res.Buffer).Trim();
                 if (msg.StartsWith("WAVE_PC_DISCOVER_V1|", StringComparison.Ordinal))
                 {
-                    var candidate = msg.SubstringAfter("WAVE_PC_DISCOVER_V1|").Trim();
+                    var idx = msg.IndexOf('|'); var candidate = idx >= 0 ? msg.Substring(idx + 1).Trim() : "";
                     if (IsEnabled && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(candidate), Encoding.UTF8.GetBytes(_code)))
                     {
                         var replyStr = $"WAVE_PC_HERE_V1|{DefaultPort}|{Environment.MachineName}";
@@ -304,8 +304,8 @@ public sealed class PcRemoteService : IDisposable
         try
         {
             var url = attach
-                ? $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-attach?code={_phoneLink.Code}&pcPort={DefaultPort}&remoteCode={_code}&pcName={Uri.EscapeDataString(Environment.MachineName)}"
-                : $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-detach?code={_phoneLink.Code}";
+                ? $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-attach?code={_phoneLink.CurrentCode}&pcPort={DefaultPort}&remoteCode={_code}&pcName={Uri.EscapeDataString(Environment.MachineName)}"
+                : $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-detach?code={_phoneLink.CurrentCode}";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
             await _http.SendAsync(req);
         }
