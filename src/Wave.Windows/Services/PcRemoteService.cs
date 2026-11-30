@@ -405,6 +405,7 @@ public sealed class PcRemoteService : IDisposable
     private async Task SyncWithPhoneLoopAsync(CancellationToken ct)
     {
         await NotifyConnectedPhoneAsync(true);
+        int failCount = 0;
         while (!ct.IsCancellationRequested && _phoneLink.IsConnected && !_disposed)
         {
             bool executedAny = false;
@@ -439,8 +440,14 @@ public sealed class PcRemoteService : IDisposable
                 using var resp = await _http.SendAsync(req, syncHttpCts.Token);
                 if (resp.IsSuccessStatusCode)
                 {
+                    failCount = 0;
                     var respBody = await resp.Content.ReadAsStringAsync(syncHttpCts.Token);
                     using var doc = JsonDocument.Parse(respBody);
+                    if (doc.RootElement.TryGetProperty("disconnect", out var discEl) && discEl.ValueKind == JsonValueKind.True)
+                    {
+                        RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(); });
+                        break;
+                    }
                     if (doc.RootElement.TryGetProperty("commands", out var cmdsEl) && cmdsEl.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var cmdEl in cmdsEl.EnumerateArray())
@@ -450,9 +457,22 @@ public sealed class PcRemoteService : IDisposable
                         }
                     }
                 }
+                else
+                {
+                    failCount++;
+                }
             }
             catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
-            catch { try { await Task.Delay(400, ct); } catch { break; } }
+            catch
+            {
+                failCount++;
+                if (failCount >= 8 && _phoneLink.IsConnected)
+                {
+                    RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(); });
+                    break;
+                }
+                try { await Task.Delay(400, ct); } catch { break; }
+            }
             if (!executedAny) { try { await Task.Delay(60, ct); } catch { break; } }
         }
     }

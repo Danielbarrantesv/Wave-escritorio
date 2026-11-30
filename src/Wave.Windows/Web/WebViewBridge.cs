@@ -43,12 +43,33 @@ public class WebViewBridge
         _playback.PropertyChanged += OnPlaybackChanged;
         // Suscribirse al progreso de importación para enviarlo al JS
         _library.ScanProgress += OnScanProgress;
+        if (_phoneLink != null) _phoneLink.StateChanged += OnPhoneLinkStateChanged;
     }
 
     /// <summary>
     /// Envía el progreso de importación al JS como evento.
     /// El JS lo recibe y actualiza la barra de progreso overlay.
     /// </summary>
+    private void OnPhoneLinkStateChanged(object? sender, EventArgs e)
+    {
+        if (_phoneLink == null) return;
+        void Send()
+        {
+            try
+            {
+                _webView.PostWebMessageAsString(JsonSerializer.Serialize(new
+                {
+                    @event = "phoneStateChanged",
+                    state = _phoneLink.GetStatus()
+                }, JsonOpts));
+            }
+            catch { }
+        }
+        var disp = Application.Current?.Dispatcher;
+        if (disp != null && !disp.CheckAccess()) disp.BeginInvoke((Action)Send);
+        else Send();
+    }
+
     private void OnScanProgress(object? sender, (int Current, int Total) e)
     {
         try

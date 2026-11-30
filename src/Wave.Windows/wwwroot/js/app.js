@@ -19,6 +19,17 @@ document.addEventListener('DOMContentLoaded', async () => {
     WaveAPI.init();
     WaveAPI.onPlaybackChanged = onPlaybackChanged;
     WaveAPI.onImportProgress = onImportProgress;
+    WaveAPI.onPhoneStateChanged = async (status) => {
+        const wasConnected = phoneLinkState.connected;
+        updatePhoneUI(status);
+        if (wasConnected && !status.connected) {
+            selectedSongIds.clear();
+            currentPlaylist = null;
+            await loadSongs();
+            await loadPlaylists();
+            renderRecentSlider();
+        }
+    };
     bindEvents();
     // Cargar y aplicar settings guardadas al iniciar
     let settings = loadSettings();
@@ -2066,7 +2077,29 @@ async function settingsReportBug() {
 }
 
 async function settingsShowChangelog() {
-    await modalAlert(t('changelog_title'), 'v2.0.29 — Eliminar + papelera dentro de playlists | Importar carpeta con subplaylists | Quitar auto-playlists por género | Fix color barra mini player\nv2.0.28 — Fix: maximize en monitor secundario (vuelve AllowsTransparency + WM_NCHITTEST manual para resize desde todos los bordes)\nv2.0.27 — Fix: resize muy pequeño + resize solo desde una esquina ( AllowsTransparency quitado, pero rompió maximize)\nv2.0.26 — Virtual scroll para vista cuadrícula (grid): renderiza solo las cards visibles\nv2.0.25 — Botón "Renombrar archivos por metadatos" en Configuración → Datos (formato: Artista - Título.ext)\nv2.0.24 — Fix: side-panel (config/EQ/lyrics) se veía oscuro en tema claro\nv2.0.23 — i18n completo: context menus, modales, toasts, stats, sleep timer, edit form, A-B, view, drag&drop (es/en/fr/de/ja/ko)\nv2.0.22 — Borrar canción en reproducción: pausar, reciclar, saltar siguiente\nv2.0.21 — Mover canción en reproducción: pausar, mover, reanudar\nv2.0.20 — Mover canciones a carpeta + eliminar en amarillo\nv2.0.19 — Canción sonando pierde decoración al reanudar play\nv2.0.18 — Grid view se veía como una sola línea (virtual scroll rompía grid)\nv2.0.17 — Canción sonando pierde decoración al detener scroll\nv2.0.16 — Virtual scrolling + editar imagen de portada\nv2.0.15 — ZoomFactorChanged no existe → JS wheel handler para limitar zoom\nv2.0.14 — Mini player borde accent + context menu posicion + zoom limit\nv2.0.13 — Revertir cache-buster que causaba ERR_FILE_NOT_FOUND\nv2.0.12 — Añadir using System.IO a WebViewBridge.cs\nv2.0.11 — Cache-buster CSS + sync settings C# + DeleteAll playlists + borrar archivo papelera\nv2.0.10 — WndProc return IntPtr.Zero (no void)\nv2.0.9 — Añadir using System.Windows.Interop (WindowInteropHelper + HwndSource)\nv2.0.8 — Html data-accent inicial + edit-form CSS + WM_GETMINMAXINFO maximize\nv2.0.7 — SolidColorBrush.White → new SolidColorBrush(Colors.White)\nv2.0.6 — Mini player x:Name + editSong un solo modal + canción sonando !important\nv2.0.5 — Canción sonando con !important + mini player VisualTreeHelper + versión v2.0.4\nv2.0.4 — Colores accent dinámicos + canción sonando con pulse + mini player tema\nv2.0.3 — Favoritos no sale de lista + sleep en header + icono vista + grid ellipsis + maximize multi-monitor\nv2.0.2 — Header debajo de recientes + grid ellipsis + sleep timer menu\nv2.0.1 — Header sticky + iconos en header + vista/stats en header + quitar A-B/velocidad\nv2.0.0 — Drag&drop + atajos teclado + velocidad + A-B repeat + estadísticas + sleep timer + vista cuadrícula + header sticky');
+    const entries = [
+        { ver: 'v2.0.36', title: 'Desconexión mutua, switches y changelog', notes: ['Desconectar en celular o PC desconecta ambos lados automáticamente', 'Switches de configuración con tamaño fijo sin deformarse', 'Changelog ordenado en tarjetas con scroll'] },
+        { ver: 'v2.0.35', title: 'Control remoto sin bloqueo de firewall', notes: ['Sincronización remota saliente en tiempo real', 'Eliminado botón redundante de Control Remoto en PC'] },
+        { ver: 'v2.0.34', title: 'Copiar canciones del celular a PC', notes: ['Corregido menú clic derecho "Copiar a la computadora"', 'Corrección de descarga de audio y portada desde celular'] },
+        { ver: 'v2.0.29', title: 'Playlists y carpetas', notes: ['Eliminar + papelera dentro de playlists', 'Importar carpeta con subplaylists', 'Fix color barra mini player'] },
+        { ver: 'v2.0.28', title: 'Ventana multi-monitor', notes: ['Fix maximize en monitor secundario y resize desde todos los bordes'] },
+        { ver: 'v2.0.26', title: 'Rendimiento en cuadrícula', notes: ['Virtual scroll para vista cuadrícula (renderiza solo las cards visibles)'] },
+        { ver: 'v2.0.25', title: 'Renombrar por metadatos', notes: ['Botón en Configuración → Datos (formato: Artista - Título.ext)'] },
+        { ver: 'v2.0.23', title: 'Idiomas completos', notes: ['Traducciones completas (es/en/fr/de/ja/ko) en modales, toasts y menús'] },
+        { ver: 'v2.0.20', title: 'Gestión de archivos', notes: ['Mover canciones a carpeta, reciclar y restaurar reproducción'] },
+        { ver: 'v2.0.16', title: 'Portadas y scroll virtual', notes: ['Virtual scrolling + editar imagen de portada'] },
+        { ver: 'v2.0.4', title: 'Colores dinámicos y mini player', notes: ['Colores accent dinámicos, pulso en canción sonando y tema del mini player'] },
+        { ver: 'v2.0.0', title: 'Renovación Wave 2.0', notes: ['Drag & drop, atajos, velocidad, A-B repeat, estadísticas, sleep timer y vista grid'] }
+    ];
+    const html = '<div class="changelog-list">' + entries.map(e => `
+        <div class="changelog-item">
+            <div class="changelog-head">
+                <span class="changelog-ver">${escapeHtml(e.ver)}</span>
+                <span class="changelog-title">${escapeHtml(e.title)}</span>
+            </div>
+            <ul class="changelog-notes">${e.notes.map(n => `<li>${escapeHtml(n)}</li>`).join('')}</ul>
+        </div>`).join('') + '</div>';
+    showModal(t('changelog_title'), html, `<button class="modal-btn modal-btn-primary" onclick="closeModal()">OK</button>`);
 }
 
 // === Keyboard navigation helpers ===

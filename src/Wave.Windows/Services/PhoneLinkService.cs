@@ -89,8 +89,14 @@ public sealed class PhoneLinkService
 
     public void Disconnect()
     {
+        string prevHost;
+        int prevPort;
+        string prevCode;
         lock (_gate)
         {
+            prevHost = Host;
+            prevPort = Port;
+            prevCode = _code;
             IsConnected = false;
             IsPhoneViewActive = false;
             DeviceName = "";
@@ -100,6 +106,18 @@ public sealed class PhoneLinkService
             _songs.Clear();
             _playlists.Clear();
             _playlistSongs.Clear();
+        }
+        if (!string.IsNullOrEmpty(prevHost) && !string.IsNullOrEmpty(prevCode))
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(2));
+                    await _http.GetAsync($"http://{prevHost}:{prevPort}/disconnect?code={Uri.EscapeDataString(prevCode)}", cts.Token);
+                }
+                catch { }
+            });
         }
         RemoteAudioCache.ClearCache();
         StateChanged?.Invoke(this, EventArgs.Empty);

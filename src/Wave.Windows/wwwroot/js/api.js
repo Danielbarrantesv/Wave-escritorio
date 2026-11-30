@@ -56,9 +56,12 @@ const WaveAPI = {
             this.onPlaybackChanged(state);
         } else if (event === 'importProgress' && this.onImportProgress) {
             this.onImportProgress(state);
+        } else if (event === 'phoneStateChanged' && this.onPhoneStateChanged) {
+            this.onPhoneStateChanged(state);
         }
     },
 
     onPlaybackChanged: null,
-    onImportProgress: null
+    onImportProgress: null,
+    onPhoneStateChanged: null
 };
