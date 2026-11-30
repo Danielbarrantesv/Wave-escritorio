@@ -22,7 +22,7 @@ public class WebViewBridge
     private readonly AudioEngine _audioEngine;
     private readonly PhoneLinkService? _phoneLink;
     private readonly PcRemoteService? _pcRemote;
-
+    
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -844,4 +844,46 @@ public class WebViewBridge
 
     private static object? Invoke(Action a) { a(); return null; }
     private static async Task<object?> InvokeAsync(Func<Task> f) { await f(); return null; }
+
+    private object GetRemoteStatus() => new
+    {
+        enabled = _pcRemote?.IsEnabled ?? true,
+        code = _pcRemote?.Code ?? "123456",
+        controllerName = _pcRemote?.ConnectedControllerName ?? (_phoneLink?.IsConnected == true ? _phoneLink.DeviceName : "")
+    };
+
+    private object? SetRemoteEnabled(JsonElement p)
+    {
+        var enabled = p.TryGetProperty("enabled", out var eEl) && eEl.GetBoolean();
+        _pcRemote?.SetEnabled(enabled);
+        return GetRemoteStatus();
+    }
+
+    private object? RegenerateRemoteCode()
+    {
+        _pcRemote?.RegenerateCode();
+        return GetRemoteStatus();
+    }
+
+    private async Task<object?> CopySongsToPc(JsonElement p)
+    {
+        if (_phoneLink == null) throw new InvalidOperationException("Servicio no disponible.");
+        var songIds = p.TryGetProperty("songIds", out var idsEl) ? idsEl.Deserialize<List<long>>() : null;
+        if (songIds == null || songIds.Count == 0) return new { success = false, count = 0 };
+
+        string folderPath = p.TryGetProperty("folderPath", out var fpEl) ? fpEl.GetString() ?? "" : "";
+        if (string.IsNullOrEmpty(folderPath))
+        {
+            Application.Current.Dispatcher.Invoke(() =>
+            {
+                var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Selecciona la carpeta destino en la computadora" };
+                if (dialog.ShowDialog() == true) folderPath = dialog.FolderName;
+            });
+            if (string.IsNullOrEmpty(folderPath)) return new { success = false, count = 0, cancelled = true };
+        }
+
+        int copied = await _phoneLink.CopySongsToPcAsync(songIds, folderPath, _library);
+        return new { success = true, count = copied, folder = folderPath };
+    }
+
 }
