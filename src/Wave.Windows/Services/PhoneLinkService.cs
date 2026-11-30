@@ -495,4 +495,97 @@ public sealed class PhoneLinkService
         public string? Name { get; set; }
         public List<long>? SongIds { get; set; }
     }
+
+    public async Task<int> CopySongsToPcAsync(List<long> songIds, string targetFolder, ILibraryService library)
+    {
+        if (!IsConnected || string.IsNullOrWhiteSpace(targetFolder)) return 0;
+        Directory.CreateDirectory(targetFolder);
+        int copied = 0;
+        List<Song> songsToImport = new();
+
+        foreach (var id in songIds)
+        {
+            var song = Songs.FirstOrDefault(s => s.Id == id);
+            if (song == null) continue;
+
+            try
+            {
+                var ext = !string.IsNullOrEmpty(song.Ext) ? song.Ext : Path.GetExtension(song.FileName);
+                if (string.IsNullOrEmpty(ext)) ext = ".mp3";
+                var safeName = $"{song.DisplayArtist} - {song.DisplayTitle}{ext}";
+                foreach (var c in Path.GetInvalidFileNameChars()) safeName = safeName.Replace(c, '_');
+                var destPath = Path.Combine(targetFolder, safeName);
+
+                int counter = 1;
+                while (File.Exists(destPath))
+                {
+                    var nameWithoutExt = Path.GetFileNameWithoutExtension(safeName);
+                    destPath = Path.Combine(targetFolder, $"{nameWithoutExt}_{counter}{ext}");
+                    counter++;
+                }
+
+                var streamUrl = $"http://{Host}:{Port}/stream/{song.Id}";
+                var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
+                req.Headers.Add("X-Wave-Code", _code);
+                using var resp = await _http.SendAsync(req);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var bytes = await resp.Content.ReadAsByteArrayAsync();
+                    await File.WriteAllBytesAsync(destPath, bytes);
+
+                    string? localArtPath = null;
+                    if (song.HasArt)
+                    {
+                        try
+                        {
+                            var artUrl = $"http://{Host}:{Port}/art/{song.Id}";
+                            var artReq = new HttpRequestMessage(HttpMethod.Get, artUrl);
+                            artReq.Headers.Add("X-Wave-Code", _code);
+                            using var artResp = await _http.SendAsync(artReq);
+                            if (artResp.IsSuccessStatusCode)
+                            {
+                                var artBytes = await artResp.Content.ReadAsByteArrayAsync();
+                                var artDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wave", "art");
+                                Directory.CreateDirectory(artDir);
+                                localArtPath = Path.Combine(artDir, $"art_phone_{song.Id}_{Guid.NewGuid():N}.jpg");
+                                await File.WriteAllBytesAsync(localArtPath, artBytes);
+                            }
+                        }
+                        catch { }
+                    }
+
+                    var localSong = new Song
+                    {
+                        FilePath = destPath,
+                        FileName = Path.GetFileName(destPath),
+                        FileSize = bytes.Length,
+                        Title = song.Title ?? song.FileName,
+                        Artist = song.Artist,
+                        Album = song.Album,
+                        DurationMs = song.DurationMs,
+                        TrackNo = song.TrackNo,
+                        Year = song.Year,
+                        MimeType = song.MimeType,
+                        DateAddedSec = DateTimeOffset.UtcNow.ToUnixTimeSeconds(),
+                        ArtUri = localArtPath,
+                        Genre = song.Genre
+                    };
+                    songsToImport.Add(localSong);
+                    copied++;
+                }
+            }
+            catch (Exception ex)
+            {
+                WaveLogger.Error($"Failed to copy phone song {id} to PC", ex);
+            }
+        }
+
+        if (songsToImport.Count > 0)
+        {
+            await library.ImportFilesAsync(songsToImport.Select(s => s.FilePath).ToList());
+        }
+
+        return copied;
+    }
+
 }

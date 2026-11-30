@@ -38,7 +38,7 @@ public class WebViewBridge
     {
         _webView = webView; _library = library; _playlistService = playlistService;
         _playback = playback; _lyrics = lyrics; _backup = backup;
-        _settings = settings; _audioEngine = audioEngine; _phoneLink = phoneLink;
+        _settings = settings; _audioEngine = audioEngine; _phoneLink = phoneLink; _pcRemote = pcRemote;
         _webView.WebMessageReceived += OnMessageReceived;
         _playback.PropertyChanged += OnPlaybackChanged;
         // Suscribirse al progreso de importación para enviarlo al JS
