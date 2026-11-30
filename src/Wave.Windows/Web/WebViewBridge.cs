@@ -21,6 +21,7 @@ public class WebViewBridge
     private readonly SettingsService _settings;
     private readonly AudioEngine _audioEngine;
     private readonly PhoneLinkService? _phoneLink;
+    private readonly PcRemoteService? _pcRemote;
 
     private static readonly JsonSerializerOptions JsonOpts = new()
     {
