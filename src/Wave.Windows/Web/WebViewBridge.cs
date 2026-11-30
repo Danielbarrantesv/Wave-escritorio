@@ -172,6 +172,10 @@ public class WebViewBridge
             "phone.disconnect" => DisconnectPhone(),
             "phone.setViewActive" => SetPhoneViewActive(p),
             "phone.refresh" => await RefreshPhoneAsync(),
+            "remote.regenerateCode" => RegenerateRemoteCode(),
+            "remote.setEnabled" => SetRemoteEnabled(p),
+            "remote.status" => GetRemoteStatus(),
+            "phone.copySongsToPc" => await CopySongsToPc(p),
 
             _ => throw new NotImplementedException($"Method '{method}' not found")
         };

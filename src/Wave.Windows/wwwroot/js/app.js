@@ -3346,30 +3346,7 @@ async function copyPhoneSongsToPc() {
 }
 
 
-function openRemoteModal() {
-    showModal(
-        'Control remoto PC',
-        `<p style="color:var(--text-dim);font-size:13px;margin:0 0 14px;line-height:1.4;">Activa el control remoto en Wave PC y usa tu celular para controlar la reproducción.</p>
-         <div style="display:flex;align-items:center;justify-content:space-between;background:var(--surface-variant);padding:12px 16px;border-radius:12px;margin-bottom:12px;">
-             <div>
-                 <div style="font-weight:600;font-size:14px;color:var(--text);">Habilitar control remoto</div>
-                 <div style="font-size:11px;color:var(--text-dim);">Permite controlar Wave PC desde la app móvil</div>
-             </div>
-             <label class="switch"><input type="checkbox" id="remote-toggle-checkbox" onchange="toggleRemoteEnabled(this.checked)"><span class="slider"></span></label>
-         </div>
-         <div id="remote-details-box" style="text-align:center;">
-             <div style="font-size:12px;color:var(--text-dim);margin-bottom:6px;">Código de acceso remoto:</div>
-             <div style="font-family:monospace;font-size:32px;font-weight:800;letter-spacing:4px;color:var(--accent);margin-bottom:10px;" id="remote-code-display">------</div>
-             <div style="display:flex;gap:8px;justify-content:center;">
-                 <button class="modal-btn modal-btn-cancel" onclick="regenerateRemoteCode()">Nuevo código</button>
-                 <button class="modal-btn modal-btn-cancel" onclick="navigator.clipboard.writeText(document.getElementById('remote-code-display').textContent);showToast('Copiado','Código copiado al portapapeles');">Copiar código</button>
-             </div>
-             <div id="remote-controller-status" style="margin-top:12px;font-size:12px;color:var(--accent);font-weight:600;"></div>
-         </div>`,
-        `<button class="modal-btn modal-btn-primary" onclick="closeModal()">Cerrar</button>`
-    );
-    refreshRemoteModalState();
-}
+
 
 async function refreshRemoteModalState() {
     try {
@@ -3400,6 +3377,38 @@ async function regenerateRemoteCode() {
         refreshRemoteModalState();
     } catch (e) {
         await modalAlert('Error', e.message || String(e));
+    }
+}
+
+async function copyPhoneSongsToPc() {
+    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : [];
+    if (ids.length === 0) return;
+    try {
+        const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
+        if (res && res.success && res.count > 0) {
+            showToast('Copia exitosa', `Se copiaron ${res.count} canciones a ${res.folder}`, '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>');
+            await loadSongs();
+        }
+    } catch (e) {
+        await modalAlert('Error', e.message || String(e));
+    }
+}
+
+
+async function openRemoteModal() {
+    try {
+        const st = await WaveAPI.call('remote.status');
+        showModal(
+            'Control remoto PC',
+            `<div style="text-align:center;padding:12px 0;">
+                <div style="font-size:16px;font-weight:700;color:var(--text);margin-bottom:8px;">Control Remoto Wave</div>
+                <div style="font-size:13px;color:var(--text-dim);margin-bottom:14px;">${st.controllerName ? 'Conectado a ' + st.controllerName : 'Tu celular actúa como control a distancia de la PC.'}</div>
+                <div style="font-size:13px;color:var(--accent);font-weight:600;background:rgba(var(--accent-rgb),0.12);padding:10px;border-radius:8px;">${st.controllerName ? '✓ Sesión activa y sincronizada' : 'Abre Wave en tu celular para controlar la música en la PC.'}</div>
+            </div>`,
+            `<button class="modal-btn modal-btn-primary" onclick="closeModal()">Cerrar</button>`
+        );
+    } catch (e) {
+        showModal('Control remoto PC', `<div class="modal-message">Error: ${e.message}</div>`, `<button class="modal-btn modal-btn-primary" onclick="closeModal()">Cerrar</button>`);
     }
 }
 
