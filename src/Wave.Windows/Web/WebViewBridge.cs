@@ -34,7 +34,7 @@ public class WebViewBridge
 
     public WebViewBridge(CoreWebView2 webView, ILibraryService library, IPlaylistService playlistService,
         PlaybackController playback, ILyricsService lyrics, IBackupService backup,
-        SettingsService settings, AudioEngine audioEngine, PhoneLinkService? phoneLink = null)
+        SettingsService settings, AudioEngine audioEngine, PhoneLinkService? phoneLink = null, PcRemoteService? pcRemote = null)
     {
         _webView = webView; _library = library; _playlistService = playlistService;
         _playback = playback; _lyrics = lyrics; _backup = backup;

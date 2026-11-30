@@ -169,6 +169,7 @@ public partial class App : Application
         services.AddSingleton<IPlaylistService, PlaylistService>();
         services.AddSingleton<PlaybackController>();
         services.AddSingleton<PhoneLinkService>();
+        services.AddSingleton<PcRemoteService>();
         services.AddSingleton<ILibraryService, LibraryService>();
         services.AddSingleton<LrcLibClient>();
         services.AddSingleton<ILyricsService, LyricsService>();
