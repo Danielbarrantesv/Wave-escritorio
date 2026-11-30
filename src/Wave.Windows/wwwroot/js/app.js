@@ -3344,3 +3344,75 @@ async function copyPhoneSongsToPc() {
         await modalAlert('Error', e.message || String(e));
     }
 }
+
+
+function openRemoteModal() {
+    showModal(
+        'Control remoto PC',
+        `<p style="color:var(--text-dim);font-size:13px;margin:0 0 14px;line-height:1.4;">Activa el control remoto en Wave PC y usa tu celular para controlar la reproducción.</p>
+         <div style="display:flex;align-items:center;justify-content:space-between;background:var(--surface-variant);padding:12px 16px;border-radius:12px;margin-bottom:12px;">
+             <div>
+                 <div style="font-weight:600;font-size:14px;color:var(--text);">Habilitar control remoto</div>
+                 <div style="font-size:11px;color:var(--text-dim);">Permite controlar Wave PC desde la app móvil</div>
+             </div>
+             <label class="switch"><input type="checkbox" id="remote-toggle-checkbox" onchange="toggleRemoteEnabled(this.checked)"><span class="slider"></span></label>
+         </div>
+         <div id="remote-details-box" style="text-align:center;">
+             <div style="font-size:12px;color:var(--text-dim);margin-bottom:6px;">Código de acceso remoto:</div>
+             <div style="font-family:monospace;font-size:32px;font-weight:800;letter-spacing:4px;color:var(--accent);margin-bottom:10px;" id="remote-code-display">------</div>
+             <div style="display:flex;gap:8px;justify-content:center;">
+                 <button class="modal-btn modal-btn-cancel" onclick="regenerateRemoteCode()">Nuevo código</button>
+                 <button class="modal-btn modal-btn-cancel" onclick="navigator.clipboard.writeText(document.getElementById('remote-code-display').textContent);showToast('Copiado','Código copiado al portapapeles');">Copiar código</button>
+             </div>
+             <div id="remote-controller-status" style="margin-top:12px;font-size:12px;color:var(--accent);font-weight:600;"></div>
+         </div>`,
+        `<button class="modal-btn modal-btn-primary" onclick="closeModal()">Cerrar</button>`
+    );
+    refreshRemoteModalState();
+}
+
+async function refreshRemoteModalState() {
+    try {
+        const st = await WaveAPI.call('remote.status');
+        const chk = document.getElementById('remote-toggle-checkbox');
+        const codeEl = document.getElementById('remote-code-display');
+        const statusEl = document.getElementById('remote-controller-status');
+        if (chk) chk.checked = st.enabled;
+        if (codeEl) codeEl.textContent = st.code || '------';
+        if (statusEl) {
+            statusEl.textContent = st.controllerName ? `Dispositivo conectado: ${st.controllerName}` : 'Esperando conexión del celular...';
+        }
+    } catch (e) { }
+}
+
+async function toggleRemoteEnabled(enabled) {
+    try {
+        await WaveAPI.call('remote.setEnabled', { enabled });
+        refreshRemoteModalState();
+    } catch (e) {
+        await modalAlert('Error', e.message || String(e));
+    }
+}
+
+async function regenerateRemoteCode() {
+    try {
+        await WaveAPI.call('remote.regenerateCode');
+        refreshRemoteModalState();
+    } catch (e) {
+        await modalAlert('Error', e.message || String(e));
+    }
+}
+
+async function copyPhoneSongsToPc() {
+    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : [];
+    if (ids.length === 0) return;
+    try {
+        const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
+        if (res && res.success && res.count > 0) {
+            showToast('Copia exitosa', `Se copiaron ${res.count} canciones a ${res.folder}`, '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>');
+            await loadSongs();
+        }
+    } catch (e) {
+        await modalAlert('Error', e.message || String(e));
+    }
+}
