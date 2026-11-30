@@ -192,7 +192,8 @@ public partial class MainWindow : Window
                 App.Services.GetRequiredService<IBackupService>(),
                 App.Services.GetRequiredService<SettingsService>(),
                 App.Services.GetRequiredService<AudioEngine>(),
-                App.Services.GetRequiredService<PhoneLinkService>()
+                App.Services.GetRequiredService<PhoneLinkService>(),
+                App.Services.GetService<PcRemoteService>()
             );
 
             WaveLogger.Info("WebView2 + Bridge initialized OK");

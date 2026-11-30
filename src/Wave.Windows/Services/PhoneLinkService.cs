@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.NetworkInformation;
@@ -510,7 +511,7 @@ public sealed class PhoneLinkService
 
             try
             {
-                var ext = !string.IsNullOrEmpty(song.Ext) ? song.Ext : Path.GetExtension(song.FileName);
+                var ext = Path.GetExtension(song.FileName); if (string.IsNullOrEmpty(ext)) ext = ".mp3";
                 if (string.IsNullOrEmpty(ext)) ext = ".mp3";
                 var safeName = $"{song.DisplayArtist} - {song.DisplayTitle}{ext}";
                 foreach (var c in Path.GetInvalidFileNameChars()) safeName = safeName.Replace(c, '_');
@@ -534,7 +535,7 @@ public sealed class PhoneLinkService
                     await File.WriteAllBytesAsync(destPath, bytes);
 
                     string? localArtPath = null;
-                    if (song.HasArt)
+                    if (!string.IsNullOrEmpty(song.ArtUri))
                     {
                         try
                         {
