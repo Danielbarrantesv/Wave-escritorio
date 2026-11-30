@@ -24,6 +24,7 @@ public sealed class PcRemoteService : IDisposable
     private TcpListener? _listener;
     private UdpClient? _udpClient;
     private CancellationTokenSource? _cts;
+    private CancellationTokenSource? _syncCts;
     private string _code = "";
     private string _connectedControllerName = "";
     private bool _disposed;
@@ -43,7 +44,7 @@ public sealed class PcRemoteService : IDisposable
         RegenerateCode();
         IsEnabled = true;
         StartServer();
-        _phoneLink.StateChanged += (_, _) => _ = NotifyConnectedPhoneAsync(_phoneLink.IsConnected);
+        _phoneLink.StateChanged += (_, _) => OnPhoneLinkChanged();
     }
 
     public void RegenerateCode()
@@ -381,6 +382,171 @@ public sealed class PcRemoteService : IDisposable
         return Encoding.ASCII.GetString(bytes.ToArray());
     }
 
+    private void OnPhoneLinkChanged()
+    {
+        if (_phoneLink.IsConnected) StartPhoneSyncLoop();
+        else { StopPhoneSyncLoop(); _ = NotifyConnectedPhoneAsync(false); }
+    }
+
+    private void StartPhoneSyncLoop()
+    {
+        StopPhoneSyncLoop();
+        var cts = new CancellationTokenSource();
+        _syncCts = cts;
+        _ = Task.Run(() => SyncWithPhoneLoopAsync(cts.Token));
+    }
+
+    private void StopPhoneSyncLoop()
+    {
+        try { _syncCts?.Cancel(); } catch { }
+        _syncCts = null;
+    }
+
+    private async Task SyncWithPhoneLoopAsync(CancellationToken ct)
+    {
+        await NotifyConnectedPhoneAsync(true);
+        while (!ct.IsCancellationRequested && _phoneLink.IsConnected && !_disposed)
+        {
+            bool executedAny = false;
+            try
+            {
+                if (!IsEnabled || string.IsNullOrEmpty(_phoneLink.Host))
+                {
+                    await Task.Delay(500, ct);
+                    continue;
+                }
+                var snapshot = RunOnUi(() => new
+                {
+                    isPlaying = _playback.IsPlaying,
+                    positionMs = _playback.PositionMs,
+                    durationMs = _playback.DurationMs,
+                    isShuffle = _playback.IsShuffle,
+                    repeatOne = _playback.RepeatOne,
+                    volume = _engine.Volume,
+                    queueCount = _playback.Queue.Count,
+                    currentIndex = _playback.CurrentIndex,
+                    pcName = Environment.MachineName,
+                    song = _playback.CurrentSong
+                });
+                var payloadJson = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                var url = $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-sync?code={Uri.EscapeDataString(_phoneLink.CurrentCode)}";
+                using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
+                };
+                using var syncHttpCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                syncHttpCts.CancelAfter(TimeSpan.FromSeconds(4));
+                using var resp = await _http.SendAsync(req, syncHttpCts.Token);
+                if (resp.IsSuccessStatusCode)
+                {
+                    var respBody = await resp.Content.ReadAsStringAsync(syncHttpCts.Token);
+                    using var doc = JsonDocument.Parse(respBody);
+                    if (doc.RootElement.TryGetProperty("commands", out var cmdsEl) && cmdsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        foreach (var cmdEl in cmdsEl.EnumerateArray())
+                        {
+                            executedAny = true;
+                            ExecuteSyncedCommand(cmdEl);
+                        }
+                    }
+                }
+            }
+            catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
+            catch { try { await Task.Delay(400, ct); } catch { break; } }
+            if (!executedAny) { try { await Task.Delay(60, ct); } catch { break; } }
+        }
+    }
+
+    private void ExecuteSyncedCommand(JsonElement cmdEl)
+    {
+        var cmd = cmdEl.TryGetProperty("cmd", out var cEl) ? (cEl.GetString() ?? "").ToLowerInvariant() : "";
+        switch (cmd)
+        {
+            case "play":
+                RunOnUi(() =>
+                {
+                    if (_playback.Queue.Count == 0)
+                    {
+                        var all = _library.GetAllSongs().ToList();
+                        if (all.Count > 0) _playback.SetQueue(all, 0, autoPlay: true);
+                    }
+                    else _playback.Play();
+                });
+                break;
+            case "pause": RunOnUi(() => _playback.Pause()); break;
+            case "toggle": RunOnUi(() => { if (_playback.IsPlaying) _playback.Pause(); else _playback.Play(); }); break;
+            case "next": RunOnUi(() => _playback.SkipToNext()); break;
+            case "prev": RunOnUi(() => _playback.SkipToPrevious()); break;
+            case "shuffle": RunOnUi(() => _playback.ToggleShuffle()); break;
+            case "repeat": RunOnUi(() => _playback.ToggleRepeatOne()); break;
+            case "seek":
+                if (cmdEl.TryGetProperty("positionMs", out var posEl) && posEl.TryGetInt64(out var pos))
+                    RunOnUi(() => _playback.Seek(pos));
+                break;
+            case "volume":
+                if (cmdEl.TryGetProperty("volume", out var volEl) && volEl.TryGetSingle(out var vol))
+                    RunOnUi(() => _engine.Volume = vol);
+                break;
+            case "playsong":
+                if (cmdEl.TryGetProperty("songId", out var sidEl) && sidEl.TryGetInt64(out var songId) && songId != 0)
+                    RunOnUi(() => { var all = _library.GetAllSongs().ToList(); var idx = all.FindIndex(s => s.Id == songId); if (idx >= 0) _playback.SetQueue(all, idx, autoPlay: true); });
+                break;
+            case "playphonequeue":
+                ApplyPhoneQueueRoot(cmdEl, _phoneLink.Host);
+                break;
+        }
+    }
+
+    private void ApplyPhoneQueueRoot(JsonElement root, string fallbackHost)
+    {
+        int startIdx = root.TryGetProperty("startIndex", out var siEl) && siEl.TryGetInt32(out var si) ? si : 0;
+        string pHost = root.TryGetProperty("phoneHost", out var phEl) ? (phEl.GetString() ?? "") : "";
+        int pPort = root.TryGetProperty("phonePort", out var ppEl) && ppEl.TryGetInt32(out var pp) ? pp : 45454;
+        string pCode = root.TryGetProperty("phoneCode", out var pcEl) ? (pcEl.GetString() ?? "") : "";
+        if (string.IsNullOrEmpty(pHost)) pHost = !string.IsNullOrEmpty(_phoneLink.Host) ? _phoneLink.Host : fallbackHost;
+        if (pPort <= 0) pPort = _phoneLink.Port > 0 ? _phoneLink.Port : 45454;
+        if (string.IsNullOrEmpty(pCode)) pCode = _phoneLink.CurrentCode;
+        var mapped = new List<Song>();
+        if (root.TryGetProperty("songs", out var songsEl) && songsEl.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in songsEl.EnumerateArray())
+            {
+                long sid = item.TryGetProperty("id", out var idEl) && idEl.TryGetInt64(out var idv) ? idv : 0;
+                if (sid == 0) continue;
+                string fn = item.TryGetProperty("fileName", out var fnEl) ? (fnEl.GetString() ?? $"track_{sid}.mp3") : $"track_{sid}.mp3";
+                var ext = Path.GetExtension(fn);
+                if (string.IsNullOrEmpty(ext)) ext = ".mp3";
+                string? art = item.TryGetProperty("artUri", out var aEl) ? aEl.GetString() : null;
+                mapped.Add(new Song
+                {
+                    Id = -Math.Abs(sid),
+                    FilePath = $"http://{pHost}:{pPort}/stream/{Math.Abs(sid)}{ext}?code={Uri.EscapeDataString(pCode)}",
+                    FileName = fn,
+                    FileSize = item.TryGetProperty("fileSize", out var fsEl) && fsEl.TryGetInt64(out var fsv) ? fsv : 0,
+                    Title = item.TryGetProperty("title", out var tEl) ? tEl.GetString() : null,
+                    Artist = item.TryGetProperty("artist", out var arEl) ? arEl.GetString() : null,
+                    Album = item.TryGetProperty("album", out var alEl) ? alEl.GetString() : null,
+                    DurationMs = item.TryGetProperty("durationMs", out var dEl) && dEl.TryGetInt64(out var dv) ? dv : 0,
+                    TrackNo = item.TryGetProperty("trackNo", out var tnEl) && tnEl.ValueKind == JsonValueKind.Number ? tnEl.GetInt32() : null,
+                    Year = item.TryGetProperty("year", out var yEl) && yEl.ValueKind == JsonValueKind.Number ? yEl.GetInt32() : null,
+                    MimeType = item.TryGetProperty("mimeType", out var mEl) ? mEl.GetString() : null,
+                    DateAddedSec = item.TryGetProperty("dateAddedSec", out var daEl) && daEl.TryGetInt64(out var dav) ? dav : 0,
+                    ArtUri = !string.IsNullOrEmpty(art) ? $"http://{pHost}:{pPort}/art/{Math.Abs(sid)}?code={Uri.EscapeDataString(pCode)}" : null,
+                    IsFavorite = item.TryGetProperty("isFavorite", out var favEl) && favEl.ValueKind == JsonValueKind.True,
+                    Genre = item.TryGetProperty("genre", out var gEl) ? gEl.GetString() : null
+                });
+            }
+        }
+        if (mapped.Count > 0)
+        {
+            int safeIdx = Math.Clamp(startIdx, 0, mapped.Count - 1);
+            if (string.IsNullOrEmpty(_connectedControllerName))
+                _connectedControllerName = _phoneLink.IsConnected && !string.IsNullOrWhiteSpace(_phoneLink.DeviceName) ? _phoneLink.DeviceName : "Android";
+            RunOnUi(() => _playback.SetQueue(mapped, safeIdx, autoPlay: true));
+            StatusChanged?.Invoke(this, EventArgs.Empty);
+        }
+    }
+
     public async Task NotifyConnectedPhoneAsync(bool attach)
     {
         if (!attach) _connectedControllerName = "";
@@ -405,6 +571,7 @@ public sealed class PcRemoteService : IDisposable
     {
         if (_disposed) return;
         _disposed = true;
+        StopPhoneSyncLoop();
         StopServer();
     }
 }
