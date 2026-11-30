@@ -59,6 +59,7 @@ public partial class App : Application
             LogInfo("Favoritos playlist ensured");
 
             var playback = Services.GetRequiredService<PlaybackController>();
+            Services.GetRequiredService<PcRemoteService>();
             playback.RestoreSavedQueue();
             LogInfo("Queue restored");
 
@@ -237,6 +238,7 @@ public partial class App : Application
             _hotkeyService?.Dispose();
             if (Services.GetService<SmtcService>() is { } smtc) smtc.Dispose();
             if (Services.GetService<TrayService>() is { } tray) tray.Dispose();
+            if (Services.GetService<PcRemoteService>() is { } pcRemote) pcRemote.Dispose();
             if (Services.GetService<PlaybackController>() is { } playback) playback.Dispose();
             if (Services.GetService<LrcLibClient>() is { } lrcClient) lrcClient.Dispose();
             if (Services.GetService<SqliteDatabase>() is { } db) db.Dispose();

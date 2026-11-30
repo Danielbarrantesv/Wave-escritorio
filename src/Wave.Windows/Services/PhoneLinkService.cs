@@ -525,7 +525,8 @@ public sealed class PhoneLinkService
                     counter++;
                 }
 
-                var streamUrl = $"http://{Host}:{Port}/stream/{song.Id}";
+                var realId = Math.Abs(song.Id);
+                var streamUrl = $"http://{Host}:{Port}/stream/{realId}";
                 var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
                 req.Headers.Add("X-Wave-Code", _code);
                 using var resp = await _http.SendAsync(req);
@@ -539,7 +540,7 @@ public sealed class PhoneLinkService
                     {
                         try
                         {
-                            var artUrl = $"http://{Host}:{Port}/art/{song.Id}";
+                            var artUrl = $"http://{Host}:{Port}/art/{realId}";
                             var artReq = new HttpRequestMessage(HttpMethod.Get, artUrl);
                             artReq.Headers.Add("X-Wave-Code", _code);
                             using var artResp = await _http.SendAsync(artReq);

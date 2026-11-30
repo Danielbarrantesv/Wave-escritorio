@@ -845,12 +845,21 @@ public class WebViewBridge
     private static object? Invoke(Action a) { a(); return null; }
     private static async Task<object?> InvokeAsync(Func<Task> f) { await f(); return null; }
 
-    private object GetRemoteStatus() => new
+    private object GetRemoteStatus()
     {
-        enabled = _pcRemote?.IsEnabled ?? true,
-        code = _pcRemote?.Code ?? "123456",
-        controllerName = _pcRemote?.ConnectedControllerName ?? (_phoneLink?.IsConnected == true ? _phoneLink.DeviceName : "")
-    };
+        if (_pcRemote != null && _pcRemote.IsEnabled && _phoneLink?.IsConnected == true && string.IsNullOrEmpty(_pcRemote.ConnectedControllerName))
+        {
+            _ = _pcRemote.NotifyConnectedPhoneAsync(true);
+        }
+        return new
+        {
+            enabled = _pcRemote?.IsEnabled ?? true,
+            code = _pcRemote?.Code ?? "123456",
+            controllerName = !string.IsNullOrEmpty(_pcRemote?.ConnectedControllerName)
+                ? _pcRemote!.ConnectedControllerName
+                : (_phoneLink?.IsConnected == true ? _phoneLink.DeviceName : "")
+        };
+    }
 
     private object? SetRemoteEnabled(JsonElement p)
     {

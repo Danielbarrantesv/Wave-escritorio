@@ -1432,9 +1432,11 @@ function showContextMenu(e, songId) {
     if (phoneLinkState.connected && phoneLinkState.active) {
         const iconPlay = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
         const iconCopy = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>';
+        if (!selectedSongIds.has(songId)) { clearSelection(); selectedSongIds.add(songId); renderSongs(); }
+        const n = selectedSongIds.size || 1;
         const copyLabel = n > 1 ? `Copiar ${n} canciones a la computadora` : 'Copiar a la computadora';
         let items = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
-        items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc()">${iconCopy}<span>${copyLabel}</span></div>`;
+        items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc(${songId})">${iconCopy}<span>${copyLabel}</span></div>`;
         menu.innerHTML = items;
         positionMenu(menu, e.clientX, e.clientY);
         return;
@@ -1445,7 +1447,7 @@ function showContextMenu(e, songId) {
         const nSel = selectedSongIds.size > 0 ? selectedSongIds.size : 1;
         const copyLabel = nSel > 1 ? `Copiar ${nSel} canciones a la computadora` : 'Copiar a la computadora';
         let items = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
-        items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc()">${iconCopy}<span>${copyLabel}</span></div>`;
+        items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc(${songId})">${iconCopy}<span>${copyLabel}</span></div>`;
         menu.innerHTML = items;
         positionMenu(menu, e.clientX, e.clientY);
         return;
@@ -3331,8 +3333,8 @@ async function disconnectPhone() {
 }
 
 
-async function copyPhoneSongsToPc() {
-    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : [];
+async function copyPhoneSongsToPc(fallbackSongId) {
+    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : (fallbackSongId != null ? [fallbackSongId] : []);
     if (ids.length === 0) return;
     try {
         const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
@@ -3380,8 +3382,8 @@ async function regenerateRemoteCode() {
     }
 }
 
-async function copyPhoneSongsToPc() {
-    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : [];
+async function copyPhoneSongsToPc(fallbackSongId) {
+    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : (fallbackSongId != null ? [fallbackSongId] : []);
     if (ids.length === 0) return;
     try {
         const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
@@ -3412,8 +3414,8 @@ async function openRemoteModal() {
     }
 }
 
-async function copyPhoneSongsToPc() {
-    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : [];
+async function copyPhoneSongsToPc(fallbackSongId) {
+    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : (fallbackSongId != null ? [fallbackSongId] : []);
     if (ids.length === 0) return;
     try {
         const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });

@@ -41,6 +41,9 @@ public sealed class PcRemoteService : IDisposable
         _library = library;
         _phoneLink = phoneLink;
         RegenerateCode();
+        IsEnabled = true;
+        StartServer();
+        _phoneLink.StateChanged += (_, _) => _ = NotifyConnectedPhoneAsync(_phoneLink.IsConnected);
     }
 
     public void RegenerateCode()
@@ -55,6 +58,7 @@ public sealed class PcRemoteService : IDisposable
         IsEnabled = enabled;
         if (IsEnabled) StartServer();
         else StopServer();
+        _ = NotifyConnectedPhoneAsync(enabled && _phoneLink.IsConnected);
         StatusChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -145,8 +149,7 @@ public sealed class PcRemoteService : IDisposable
                 socket.ReceiveTimeout = 10000;
                 socket.SendTimeout = 10000;
                 var rawIn = new NetworkStream(socket, false);
-                var reader = new StreamReader(rawIn, Encoding.ASCII);
-                var reqLine = await reader.ReadLineAsync();
+                var reqLine = ReadLineAscii(rawIn);
                 if (string.IsNullOrEmpty(reqLine)) return;
 
                 var parts = reqLine.Split(' ');
@@ -156,7 +159,7 @@ public sealed class PcRemoteService : IDisposable
 
                 var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
                 string? line;
-                while (!string.IsNullOrEmpty(line = await reader.ReadLineAsync()))
+                while (!string.IsNullOrEmpty(line = ReadLineAscii(rawIn)))
                 {
                     var idx = line.IndexOf(':');
                     if (idx > 0) headers[line.Substring(0, idx).Trim()] = line.Substring(idx + 1).Trim();
@@ -232,7 +235,74 @@ public sealed class PcRemoteService : IDisposable
                             return;
                         }
                     }
-                    SendHttpJson(writer, 404, new { error = "not_found" });
+                    if (path == "/remote/playphonequeue" && method == "POST")
+                {
+                    string bodyText = "";
+                    if (contentLength > 0 && contentLength < 8 * 1024 * 1024)
+                    {
+                        var buf = new byte[contentLength];
+                        int readTotal = 0;
+                        while (readTotal < contentLength)
+                        {
+                            int n = await rawIn.ReadAsync(buf, readTotal, contentLength - readTotal, ct);
+                            if (n <= 0) break;
+                            readTotal += n;
+                        }
+                        bodyText = Encoding.UTF8.GetString(buf, 0, readTotal);
+                    }
+                    if (!string.IsNullOrWhiteSpace(bodyText))
+                    {
+                        using var doc = JsonDocument.Parse(bodyText);
+                        var root = doc.RootElement;
+                        int startIdx = root.TryGetProperty("startIndex", out var siEl) && siEl.TryGetInt32(out var si) ? si : 0;
+                        string pHost = root.TryGetProperty("phoneHost", out var phEl) ? (phEl.GetString() ?? "") : "";
+                        int pPort = root.TryGetProperty("phonePort", out var ppEl) && ppEl.TryGetInt32(out var pp) ? pp : 45454;
+                        string pCode = root.TryGetProperty("phoneCode", out var pcEl) ? (pcEl.GetString() ?? "") : "";
+                        if (string.IsNullOrEmpty(pHost)) pHost = remoteIp;
+                        var mapped = new List<Song>();
+                        if (root.TryGetProperty("songs", out var songsEl) && songsEl.ValueKind == JsonValueKind.Array)
+                        {
+                            foreach (var item in songsEl.EnumerateArray())
+                            {
+                                long sid = item.TryGetProperty("id", out var idEl) && idEl.TryGetInt64(out var idv) ? idv : 0;
+                                if (sid == 0) continue;
+                                string fn = item.TryGetProperty("fileName", out var fnEl) ? (fnEl.GetString() ?? $"track_{sid}.mp3") : $"track_{sid}.mp3";
+                                var ext = Path.GetExtension(fn);
+                                if (string.IsNullOrEmpty(ext)) ext = ".mp3";
+                                string? art = item.TryGetProperty("artUri", out var aEl) ? aEl.GetString() : null;
+                                mapped.Add(new Song
+                                {
+                                    Id = -Math.Abs(sid),
+                                    FilePath = $"http://{pHost}:{pPort}/stream/{Math.Abs(sid)}{ext}?code={Uri.EscapeDataString(pCode)}",
+                                    FileName = fn,
+                                    FileSize = item.TryGetProperty("fileSize", out var fsEl) && fsEl.TryGetInt64(out var fsv) ? fsv : 0,
+                                    Title = item.TryGetProperty("title", out var tEl) ? tEl.GetString() : null,
+                                    Artist = item.TryGetProperty("artist", out var arEl) ? arEl.GetString() : null,
+                                    Album = item.TryGetProperty("album", out var alEl) ? alEl.GetString() : null,
+                                    DurationMs = item.TryGetProperty("durationMs", out var dEl) && dEl.TryGetInt64(out var dv) ? dv : 0,
+                                    TrackNo = item.TryGetProperty("trackNo", out var tnEl) && tnEl.ValueKind == JsonValueKind.Number ? tnEl.GetInt32() : null,
+                                    Year = item.TryGetProperty("year", out var yEl) && yEl.ValueKind == JsonValueKind.Number ? yEl.GetInt32() : null,
+                                    MimeType = item.TryGetProperty("mimeType", out var mEl) ? mEl.GetString() : null,
+                                    DateAddedSec = item.TryGetProperty("dateAddedSec", out var daEl) && daEl.TryGetInt64(out var dav) ? dav : 0,
+                                    ArtUri = !string.IsNullOrEmpty(art) ? $"http://{pHost}:{pPort}/art/{Math.Abs(sid)}?code={Uri.EscapeDataString(pCode)}" : null,
+                                    IsFavorite = item.TryGetProperty("isFavorite", out var favEl) && favEl.ValueKind == JsonValueKind.True,
+                                    Genre = item.TryGetProperty("genre", out var gEl) ? gEl.GetString() : null
+                                });
+                            }
+                        }
+                        if (mapped.Count > 0)
+                        {
+                            int safeIdx = Math.Clamp(startIdx, 0, mapped.Count - 1);
+                            if (string.IsNullOrEmpty(_connectedControllerName))
+                                _connectedControllerName = _phoneLink.IsConnected && !string.IsNullOrWhiteSpace(_phoneLink.DeviceName) ? _phoneLink.DeviceName : "Android";
+                            RunOnUi(() => _playback.SetQueue(mapped, safeIdx, autoPlay: true));
+                            StatusChanged?.Invoke(this, EventArgs.Empty);
+                        }
+                    }
+                    SendHttpJson(writer, 200, new { ok = true });
+                    return;
+                }
+                SendHttpJson(writer, 404, new { error = "not_found" });
                     return;
                 }
 
@@ -298,16 +368,35 @@ public sealed class PcRemoteService : IDisposable
     private static T RunOnUi<T>(Func<T> action) => Application.Current.Dispatcher.Invoke(action);
     private static void RunOnUi(Action action) => Application.Current.Dispatcher.Invoke(action);
 
+    private static string? ReadLineAscii(Stream stream)
+    {
+        var bytes = new List<byte>(128);
+        while (true)
+        {
+            int b = stream.ReadByte();
+            if (b == -1) return bytes.Count == 0 ? null : Encoding.ASCII.GetString(bytes.ToArray());
+            if (b == '\n') break;
+            if (b != '\r') bytes.Add((byte)b);
+        }
+        return Encoding.ASCII.GetString(bytes.ToArray());
+    }
+
     public async Task NotifyConnectedPhoneAsync(bool attach)
     {
+        if (!attach) _connectedControllerName = "";
         if (!_phoneLink.IsConnected || string.IsNullOrEmpty(_phoneLink.Host)) return;
         try
         {
-            var url = attach
+            var url = (attach && IsEnabled)
                 ? $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-attach?code={_phoneLink.CurrentCode}&pcPort={DefaultPort}&remoteCode={_code}&pcName={Uri.EscapeDataString(Environment.MachineName)}"
                 : $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-detach?code={_phoneLink.CurrentCode}";
             using var req = new HttpRequestMessage(HttpMethod.Get, url);
-            await _http.SendAsync(req);
+            using var resp = await _http.SendAsync(req);
+            if (attach && IsEnabled && resp.IsSuccessStatusCode)
+            {
+                _connectedControllerName = string.IsNullOrWhiteSpace(_phoneLink.DeviceName) ? "Android" : _phoneLink.DeviceName;
+                StatusChanged?.Invoke(this, EventArgs.Empty);
+            }
         }
         catch { }
     }
