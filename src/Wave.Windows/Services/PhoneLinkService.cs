@@ -186,6 +186,58 @@ public sealed class PhoneLinkService
         return GetStatus();
     }
 
+    public async Task<bool> ToggleRemoteFavoriteAsync(long virtualSongId, CancellationToken ct = default)
+    {
+        string h, c;
+        int p;
+        lock (_gate)
+        {
+            if (!IsConnected || string.IsNullOrWhiteSpace(Host) || string.IsNullOrWhiteSpace(_code))
+                throw new InvalidOperationException("No hay ningún celular conectado.");
+            h = Host;
+            p = Port;
+            c = _code;
+        }
+
+        long realId = Math.Abs(virtualSongId);
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(5));
+        using var resp = await _http.GetAsync($"http://{h}:{p}/toggle-favorite?code={Uri.EscapeDataString(c)}&songId={realId}", reqCts.Token);
+        resp.EnsureSuccessStatusCode();
+        var body = await resp.Content.ReadAsStringAsync(reqCts.Token);
+        using var doc = JsonDocument.Parse(body);
+        bool newFav = doc.RootElement.TryGetProperty("isFavorite", out var favEl) && favEl.ValueKind == JsonValueKind.True;
+
+        lock (_gate)
+        {
+            var songObj = _songs.FirstOrDefault(s => s.Id == virtualSongId);
+            if (songObj != null) songObj.IsFavorite = newFav;
+
+            foreach (var list in _playlistSongs.Values)
+            {
+                foreach (var s in list)
+                {
+                    if (s.Id == virtualSongId) s.IsFavorite = newFav;
+                }
+            }
+
+            var favPl = _playlists.FirstOrDefault(pl => string.Equals(pl.Name, "Favoritos", StringComparison.OrdinalIgnoreCase));
+            if (favPl != null && _playlistSongs.TryGetValue(favPl.Id, out var favList))
+            {
+                if (newFav)
+                {
+                    if (songObj != null && !favList.Any(s => s.Id == virtualSongId))
+                        favList.Add(songObj);
+                }
+                else
+                {
+                    favList.RemoveAll(s => s.Id == virtualSongId);
+                }
+            }
+        }
+        return newFav;
+    }
+
     private async Task LoadLibraryFromPhoneAsync(string host, int port, string code, string deviceName, CancellationToken ct)
     {
         var baseUrl = $"http://{host}:{port}";

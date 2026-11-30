@@ -145,18 +145,7 @@ public class WebViewBridge
             // Playlists
             "playlists.getAll" => GetActivePlaylists(),
             "playlists.getSongs" => GetPlaylistSongs(p.GetProperty("playlistId").GetInt64()),
-            "playlists.toggleFavorite" => Invoke(() => {
-                var song = p.Deserialize<Song>(JsonOpts)!;
-                if (song.Id < 0) return;
-                _playlistService.ToggleFavorite(song);
-                // Si la canción que se toggleó es la que está reproduciéndose ahora,
-                // actualizar _playback.CurrentSong.IsFavorite para que GetPlaybackState
-                // devuelva el valor correcto al JS (botón corazón de la playerbar)
-                if (_playback.CurrentSong != null && _playback.CurrentSong.Id == song.Id)
-                {
-                    _playback.CurrentSong.IsFavorite = song.IsFavorite;
-                }
-            }),
+            "playlists.toggleFavorite" => await ToggleFavoriteAsync(p),
             "playlists.create" => _playlistService.CreatePlaylist(
                 p.GetProperty("name").GetString()!,
                 p.TryGetProperty("songIds", out var sIdsEl) ? sIdsEl.Deserialize<List<long>>() : null),
@@ -855,6 +844,31 @@ public class WebViewBridge
         var active = p.TryGetProperty("active", out var aEl) && aEl.GetBoolean();
         _phoneLink?.SetPhoneViewActive(active);
         return _phoneLink?.GetStatus();
+    }
+
+    private async Task<object?> ToggleFavoriteAsync(JsonElement p)
+    {
+        var song = p.Deserialize<Song>(JsonOpts)!;
+        if (song.Id < 0)
+        {
+            if (_phoneLink == null || !_phoneLink.IsConnected) return null;
+            bool newFav = await _phoneLink.ToggleRemoteFavoriteAsync(song.Id);
+            if (_playback.CurrentSong != null && _playback.CurrentSong.Id == song.Id)
+            {
+                _playback.CurrentSong.IsFavorite = newFav;
+            }
+            foreach (var qSong in _playback.Queue)
+            {
+                if (qSong.Id == song.Id) qSong.IsFavorite = newFav;
+            }
+            return new { isFavorite = newFav };
+        }
+        _playlistService.ToggleFavorite(song);
+        if (_playback.CurrentSong != null && _playback.CurrentSong.Id == song.Id)
+        {
+            _playback.CurrentSong.IsFavorite = song.IsFavorite;
+        }
+        return new { isFavorite = song.IsFavorite };
     }
 
     private async Task<object?> RefreshPhoneAsync()

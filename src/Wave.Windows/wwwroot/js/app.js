@@ -21,6 +21,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     WaveAPI.onImportProgress = onImportProgress;
     WaveAPI.onPhoneStateChanged = async (status) => {
         const wasConnected = phoneLinkState.connected;
+        const wasActive = phoneLinkState.active;
         updatePhoneUI(status);
         if (wasConnected && !status.connected) {
             selectedSongIds.clear();
@@ -28,6 +29,24 @@ document.addEventListener('DOMContentLoaded', async () => {
             await loadSongs();
             await loadPlaylists();
             renderRecentSlider();
+        } else if (status.connected && status.active && wasActive) {
+            await loadPlaylists();
+            if (currentPlaylist) {
+                const plEl = document.querySelector(`[data-playlist-id="${currentPlaylist.id}"]`);
+                if (plEl) plEl.classList.add('active');
+                allSongs = await WaveAPI.call('playlists.getSongs', { playlistId: currentPlaylist.id }) || [];
+                applyFilter(); applySort(); renderSongs(); updateCount();
+            } else {
+                await loadSongs();
+            }
+            if (window._lastPlaybackState && window._lastPlaybackState.currentSong && window._lastPlaybackState.currentSong.id < 0) {
+                const newState = await WaveAPI.call('playback.getState');
+                if (newState) {
+                    window._lastPlaybackState = newState;
+                    const favBtn = document.getElementById('btn-fav');
+                    if (favBtn) favBtn.classList.toggle('active', !!newState.currentSong?.isFavorite);
+                }
+            }
         }
     };
     bindEvents();
@@ -852,9 +871,7 @@ function renderSongRange(startIdx, endIdx) {
         const checkHtml = isRemote
             ? `<div class="song-check" style="visibility:hidden;pointer-events:none"></div>`
             : `<div class="song-check" onclick="event.stopPropagation(); toggleRowSelection(${s.id}, event)">${checkIcon}</div>`;
-        const favHtml = isRemote
-            ? `<button class="fav-btn" style="visibility:hidden;pointer-events:none" tabindex="-1"></button>`
-            : `<button class="${favClass}" onclick="event.stopPropagation(); toggleFavorite(${s.id})">${favSvg}</button>`;
+        const favHtml = `<button class="${favClass}" onclick="event.stopPropagation(); toggleFavorite(${s.id})">${favSvg}</button>`;
         html += `<div class="song-row${selClass}" data-id="${s.id}" oncontextmenu="showContextMenu(event, ${s.id})">
             ${checkHtml}
             <div class="song-cover">${cover}</div>
@@ -1075,7 +1092,6 @@ async function onPlayPause() {
 }
 
 async function toggleFavorite(songId) {
-    if (songId < 0) return;
     const song = allSongs.find(s => s.id === songId);
     if (!song) return;
     await WaveAPI.call('playlists.toggleFavorite', song);
@@ -1101,11 +1117,14 @@ async function onToggleCurrentFavorite() {
         await modalAlert(t('no_song_playing'), t('no_song_playing_msg'));
         return;
     }
-    if (state.currentSong.id < 0) return;
     // Toggle en C# (envía una copia del song, NO actualiza _playback.CurrentSong)
     await WaveAPI.call('playlists.toggleFavorite', state.currentSong);
-    // Recargar la biblioteca para actualizar el corazón en la fila
-    await loadSongs();
+    // Recargar la vista actual para actualizar el corazón en la fila y listas
+    if (currentPlaylist) {
+        await selectPlaylist(currentPlaylist);
+    } else {
+        await loadSongs();
+    }
     // Refrescar el estado del playback desde C# para que currentSong.IsFavorite
     // se actualice correctamente (porque _playback.CurrentSong no se modificó
     // al deserializar el JSON en el bridge)
@@ -1440,24 +1459,19 @@ function showContextMenu(e, songId) {
     const menu = document.getElementById('context-menu');
     const song = allSongs.find(s => s.id === songId);
     if (!song) return;
-    if (phoneLinkState.connected && phoneLinkState.active) {
+    if ((phoneLinkState.connected && phoneLinkState.active) || song.id < 0) {
         const iconPlay = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
         const iconCopy = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>';
-        if (!selectedSongIds.has(songId)) { clearSelection(); selectedSongIds.add(songId); renderSongs(); }
-        const n = selectedSongIds.size || 1;
-        const copyLabel = n > 1 ? `Copiar ${n} canciones a la computadora` : 'Copiar a la computadora';
-        let items = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
-        items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc(${songId})">${iconCopy}<span>${copyLabel}</span></div>`;
-        menu.innerHTML = items;
-        positionMenu(menu, e.clientX, e.clientY);
-        return;
-    }
-    if (song.id < 0) {
-        const iconPlay = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
-        const iconCopy = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>';
+        const iconFav = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12,21.35l-1.45-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78-3.4,6.86-8.55,11.54L12,21.35z"/></svg>';
+        if (phoneLinkState.connected && phoneLinkState.active && !selectedSongIds.has(songId)) {
+            clearSelection(); selectedSongIds.add(songId); renderSongs();
+        }
         const nSel = selectedSongIds.size > 0 ? selectedSongIds.size : 1;
         const copyLabel = nSel > 1 ? `Copiar ${nSel} canciones a la computadora` : 'Copiar a la computadora';
         let items = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
+        if (nSel === 1) {
+            items += `<div class="ctx-item" onclick="hideContextMenu();toggleFavorite(${songId})">${iconFav}<span>${song.isFavorite ? t('remove_from_favorites') : t('add_to_favorites')}</span></div>`;
+        }
         items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc(${songId})">${iconCopy}<span>${copyLabel}</span></div>`;
         menu.innerHTML = items;
         positionMenu(menu, e.clientX, e.clientY);
@@ -2078,6 +2092,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.37', title: 'Favoritos sincronizados PC ↔ Celular', notes: ['Agregar o quitar favoritos desde la PC actualiza el celular y su lista Favoritos', 'Los cambios de favoritos en el celular se reflejan automáticamente en la PC'] },
         { ver: 'v2.0.36', title: 'Desconexión mutua, switches y changelog', notes: ['Desconectar en celular o PC desconecta ambos lados automáticamente', 'Switches de configuración con tamaño fijo sin deformarse', 'Changelog ordenado en tarjetas con scroll'] },
         { ver: 'v2.0.35', title: 'Control remoto sin bloqueo de firewall', notes: ['Sincronización remota saliente en tiempo real', 'Eliminado botón redundante de Control Remoto en PC'] },
         { ver: 'v2.0.34', title: 'Copiar canciones del celular a PC', notes: ['Corregido menú clic derecho "Copiar a la computadora"', 'Corrección de descarga de audio y portada desde celular'] },

@@ -406,6 +406,7 @@ public sealed class PcRemoteService : IDisposable
     {
         await NotifyConnectedPhoneAsync(true);
         int failCount = 0;
+        long lastLibRev = -1;
         while (!ct.IsCancellationRequested && _phoneLink.IsConnected && !_disposed)
         {
             bool executedAny = false;
@@ -454,6 +455,37 @@ public sealed class PcRemoteService : IDisposable
                         {
                             executedAny = true;
                             ExecuteSyncedCommand(cmdEl);
+                        }
+                    }
+                    if (doc.RootElement.TryGetProperty("libraryRevision", out var revEl) && revEl.TryGetInt64(out var rev))
+                    {
+                        if (lastLibRev < 0)
+                        {
+                            lastLibRev = rev;
+                        }
+                        else if (rev != lastLibRev)
+                        {
+                            lastLibRev = rev;
+                            try
+                            {
+                                await _phoneLink.RefreshAsync(ct);
+                                RunOnUi(() =>
+                                {
+                                    var byId = _phoneLink.Songs.ToDictionary(s => s.Id);
+                                    if (_playback.CurrentSong != null && _playback.CurrentSong.Id < 0 && byId.TryGetValue(_playback.CurrentSong.Id, out var curUpd))
+                                    {
+                                        _playback.CurrentSong.IsFavorite = curUpd.IsFavorite;
+                                    }
+                                    foreach (var qSong in _playback.Queue)
+                                    {
+                                        if (qSong.Id < 0 && byId.TryGetValue(qSong.Id, out var qUpd))
+                                        {
+                                            qSong.IsFavorite = qUpd.IsFavorite;
+                                        }
+                                    }
+                                });
+                            }
+                            catch { }
                         }
                     }
                 }
