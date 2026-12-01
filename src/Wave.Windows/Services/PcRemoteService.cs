@@ -407,6 +407,9 @@ public sealed class PcRemoteService : IDisposable
         await NotifyConnectedPhoneAsync(true);
         int failCount = 0;
         long lastLibRev = -1;
+        long lastArtSongId = 0;
+        string? lastArtUri = null;
+        long requestedArtSongId = 0;
         while (!ct.IsCancellationRequested && _phoneLink.IsConnected && !_disposed)
         {
             bool executedAny = false;
@@ -417,7 +420,7 @@ public sealed class PcRemoteService : IDisposable
                     await Task.Delay(500, ct);
                     continue;
                 }
-                var snapshot = RunOnUi(() => new
+                var uiState = RunOnUi(() => new
                 {
                     isPlaying = _playback.IsPlaying,
                     positionMs = _playback.PositionMs,
@@ -430,6 +433,43 @@ public sealed class PcRemoteService : IDisposable
                     pcName = Environment.MachineName,
                     song = _playback.CurrentSong
                 });
+                var curSong = uiState.song;
+                bool hasArt = curSong != null && (
+                    curSong.Id > 0
+                        ? (!string.IsNullOrEmpty(curSong.ArtUri) && File.Exists(curSong.ArtUri))
+                        : !string.IsNullOrEmpty(curSong.ArtUri)
+                );
+                string? artBase64 = null;
+                if (curSong != null && curSong.Id > 0 && hasArt)
+                {
+                    if (curSong.Id != lastArtSongId || curSong.ArtUri != lastArtUri || requestedArtSongId == curSong.Id)
+                    {
+                        artBase64 = EncodeScaledArtBase64(curSong.ArtUri);
+                        lastArtSongId = curSong.Id;
+                        lastArtUri = curSong.ArtUri;
+                        requestedArtSongId = 0;
+                    }
+                }
+                else if (curSong == null || curSong.Id <= 0)
+                {
+                    lastArtSongId = 0;
+                    lastArtUri = null;
+                }
+                var snapshot = new
+                {
+                    uiState.isPlaying,
+                    uiState.positionMs,
+                    uiState.durationMs,
+                    uiState.isShuffle,
+                    uiState.repeatOne,
+                    uiState.volume,
+                    uiState.queueCount,
+                    uiState.currentIndex,
+                    uiState.pcName,
+                    uiState.song,
+                    hasArt,
+                    artBase64
+                };
                 var payloadJson = JsonSerializer.Serialize(snapshot, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
                 var url = $"http://{_phoneLink.Host}:{_phoneLink.Port}/remote-sync?code={Uri.EscapeDataString(_phoneLink.CurrentCode)}";
                 using var req = new HttpRequestMessage(HttpMethod.Post, url)
@@ -487,6 +527,11 @@ public sealed class PcRemoteService : IDisposable
                             }
                             catch { }
                         }
+                    }
+                    if (doc.RootElement.TryGetProperty("needArtSongId", out var naEl) && naEl.TryGetInt64(out var naId) && naId > 0)
+                    {
+                        requestedArtSongId = naId;
+                        executedAny = true;
                     }
                 }
                 else
@@ -617,6 +662,45 @@ public sealed class PcRemoteService : IDisposable
             }
         }
         catch { }
+    }
+
+    private static string? EncodeScaledArtBase64(string? artUri)
+    {
+        if (string.IsNullOrWhiteSpace(artUri) || !File.Exists(artUri)) return null;
+        try
+        {
+            var rawBytes = File.ReadAllBytes(artUri);
+            if (rawBytes.Length == 0) return null;
+
+            using var inStream = new MemoryStream(rawBytes);
+            var bi = new System.Windows.Media.Imaging.BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bi.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreColorProfile;
+            bi.DecodePixelWidth = 512;
+            bi.StreamSource = inStream;
+            bi.EndInit();
+            bi.Freeze();
+
+            var encoder = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 80 };
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bi));
+            using var outStream = new MemoryStream();
+            encoder.Save(outStream);
+            var scaled = outStream.ToArray();
+            if (scaled.Length > 0 && scaled.Length < 1024 * 1024)
+                return Convert.ToBase64String(scaled);
+        }
+        catch
+        {
+            try
+            {
+                var raw = File.ReadAllBytes(artUri);
+                if (raw.Length > 0 && raw.Length <= 700 * 1024)
+                    return Convert.ToBase64String(raw);
+            }
+            catch { }
+        }
+        return null;
     }
 
     public void Dispose()

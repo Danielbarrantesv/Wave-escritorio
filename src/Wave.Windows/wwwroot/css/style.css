@@ -363,6 +363,9 @@ body.grid-view .fav-btn { position: absolute; top: 8px; right: 8px; z-index: 5; 
 .player-cover img { width: 100%; height: 100%; object-fit: cover; transition: transform 0.3s ease; }
 .player-cover .placeholder-icon { color: #0f0f0f; display: flex; align-items: center; justify-content: center; }
 .player-cover .placeholder-icon svg { width: 28px; height: 28px; }
+.player-source-badge { width: 20px; height: 20px; border-radius: 5px; background: rgba(var(--accent-rgb), 0.14); color: var(--accent); display: flex; align-items: center; justify-content: center; flex-shrink: 0; }
+.player-source-badge.hidden { display: none; }
+.player-source-badge svg { width: 13px; height: 13px; }
 .player-text { min-width: 0; overflow: hidden; flex: 1; }
 .player-title { display: block; font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .player-title.marquee {

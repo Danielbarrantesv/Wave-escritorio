@@ -1310,6 +1310,15 @@ function updatePlayerSongInfo(state) {
     if (state.currentSong.artUri)
         cover.innerHTML = `<img src="${toImgSrc(state.currentSong.artUri)}" />`;
     else cover.innerHTML = `<div class="placeholder-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="24px" width="24px" fill="currentColor"><path d="M3.18,19.83Q2,18.65 2,17t1.18-2.83T6,13q0.58,0 1.06,0.14T8,13.55V5L20,3V15q0,1.65-1.18,2.82T16,19t-2.82-1.18T12,15t1.18-2.83T16,11q0.57,0 1.06,0.14T18,11.55V7.43L10,9v8q0,1.65-1.17,2.82T6,21T3.18,19.83Z"/></svg></div>`;
+    const srcBadge = document.getElementById('player-source-badge');
+    if (srcBadge) {
+        const isPhone = state.currentSong.id < 0;
+        srcBadge.classList.remove('hidden');
+        srcBadge.title = isPhone ? 'Canción del celular' : 'Canción de la PC';
+        srcBadge.innerHTML = isPhone
+            ? '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M16,1H8C6.34,1,5,2.34,5,4v16c0,1.66,1.34,3,3,3h8c1.66,0,3-1.34,3-3V4C19,2.34,17.66,1,16,1z M14,21h-4v-1h4V21z M17.25,18H6.75V4h10.5V18z"/></svg>'
+            : '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M20,18c1.1,0,1.99-0.9,1.99-2L22,6c0-1.1-0.9-2-2-2H4C2.9,4,2,4.9,2,6v10c0,1.1,0.9,2,2,2H0v2h24v-2H20z M4,6h16v10H4V6z"/></svg>';
+    }
 
     // Solo actualizar .playing si la canción cambió (no en cada tick de posición)
     // Esto evita que el virtual scroll pierda la decoración
@@ -2092,6 +2101,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.38', title: 'Portada PC en celular e ícono de origen', notes: ['Envío de portada de canciones de la PC al celular durante el control remoto', 'Ícono compacto junto a la portada que indica si la canción es del celular o de la PC'] },
         { ver: 'v2.0.37', title: 'Favoritos sincronizados PC ↔ Celular', notes: ['Agregar o quitar favoritos desde la PC actualiza el celular y su lista Favoritos', 'Los cambios de favoritos en el celular se reflejan automáticamente en la PC'] },
         { ver: 'v2.0.36', title: 'Desconexión mutua, switches y changelog', notes: ['Desconectar en celular o PC desconecta ambos lados automáticamente', 'Switches de configuración con tamaño fijo sin deformarse', 'Changelog ordenado en tarjetas con scroll'] },
         { ver: 'v2.0.35', title: 'Control remoto sin bloqueo de firewall', notes: ['Sincronización remota saliente en tiempo real', 'Eliminado botón redundante de Control Remoto en PC'] },
