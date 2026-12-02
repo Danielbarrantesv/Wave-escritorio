@@ -2101,6 +2101,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.39', title: 'Biblioteca PC en celular y copiar canciones', notes: ['Ver y reproducir la música de la PC desde Wave Android al estar conectados', 'Copiar canciones de la PC a la carpeta elegida en el celular', 'Sincronización de portadas de la biblioteca PC hacia el celular'] },
         { ver: 'v2.0.38', title: 'Portada PC en celular e ícono de origen', notes: ['Envío de portada de canciones de la PC al celular durante el control remoto', 'Ícono compacto junto a la portada que indica si la canción es del celular o de la PC'] },
         { ver: 'v2.0.37', title: 'Favoritos sincronizados PC ↔ Celular', notes: ['Agregar o quitar favoritos desde la PC actualiza el celular y su lista Favoritos', 'Los cambios de favoritos en el celular se reflejan automáticamente en la PC'] },
         { ver: 'v2.0.36', title: 'Desconexión mutua, switches y changelog', notes: ['Desconectar en celular o PC desconecta ambos lados automáticamente', 'Switches de configuración con tamaño fijo sin deformarse', 'Changelog ordenado en tarjetas con scroll'] },

@@ -28,6 +28,9 @@ public sealed class PcRemoteService : IDisposable
     private string _code = "";
     private string _connectedControllerName = "";
     private bool _disposed;
+    private volatile bool _forcePcLibSync;
+    private int _pcLibPushBusy;
+    private int _pcArtPushBusy;
 
     public bool IsEnabled { get; private set; }
     public string Code => _code;
@@ -410,6 +413,9 @@ public sealed class PcRemoteService : IDisposable
         long lastArtSongId = 0;
         string? lastArtUri = null;
         long requestedArtSongId = 0;
+        long lastSentPcLibSig = 0;
+        DateTime lastLibCheckUtc = DateTime.MinValue;
+        DateTime lastLibPushUtc = DateTime.MinValue;
         while (!ct.IsCancellationRequested && _phoneLink.IsConnected && !_disposed)
         {
             bool executedAny = false;
@@ -419,6 +425,27 @@ public sealed class PcRemoteService : IDisposable
                 {
                     await Task.Delay(500, ct);
                     continue;
+                }
+                var nowUtc = DateTime.UtcNow;
+                if (_forcePcLibSync || (nowUtc - lastLibCheckUtc).TotalMilliseconds >= 1500)
+                {
+                    lastLibCheckUtc = nowUtc;
+                    var allPcSongs = _library.GetAllSongs();
+                    long sig = ComputePcLibrarySignature(allPcSongs);
+                    if (_forcePcLibSync || sig != lastSentPcLibSig)
+                    {
+                        if (Interlocked.CompareExchange(ref _pcLibPushBusy, 1, 0) == 0)
+                        {
+                            _forcePcLibSync = false;
+                            lastSentPcLibSig = sig;
+                            lastLibPushUtc = nowUtc;
+                            var h = _phoneLink.Host;
+                            var pt = _phoneLink.Port;
+                            var cd = _phoneLink.CurrentCode;
+                            var snapshotSongs = allPcSongs.ToList();
+                            _ = Task.Run(() => PushPcLibraryAsync(snapshotSongs, h, pt, cd, ct));
+                        }
+                    }
                 }
                 var uiState = RunOnUi(() => new
                 {
@@ -533,6 +560,27 @@ public sealed class PcRemoteService : IDisposable
                         requestedArtSongId = naId;
                         executedAny = true;
                     }
+                    if (doc.RootElement.TryGetProperty("needPcLibrary", out var npEl) && npEl.ValueKind == JsonValueKind.True
+                        && (DateTime.UtcNow - lastLibPushUtc).TotalSeconds > 3)
+                    {
+                        _forcePcLibSync = true;
+                        executedAny = true;
+                    }
+                    if (doc.RootElement.TryGetProperty("needPcArtIds", out var artIdsEl) && artIdsEl.ValueKind == JsonValueKind.Array)
+                    {
+                        var artIds = new List<long>();
+                        foreach (var idEl in artIdsEl.EnumerateArray())
+                        {
+                            if (idEl.TryGetInt64(out var aid) && aid > 0) artIds.Add(aid);
+                        }
+                        if (artIds.Count > 0 && Interlocked.CompareExchange(ref _pcArtPushBusy, 1, 0) == 0)
+                        {
+                            var h = _phoneLink.Host;
+                            var pt = _phoneLink.Port;
+                            var cd = _phoneLink.CurrentCode;
+                            _ = Task.Run(() => PushPcArtBatchAsync(artIds, h, pt, cd, ct));
+                        }
+                    }
                 }
                 else
                 {
@@ -591,6 +639,41 @@ public sealed class PcRemoteService : IDisposable
             case "playphonequeue":
                 ApplyPhoneQueueRoot(cmdEl, _phoneLink.Host);
                 break;
+            case "syncpclibrary":
+                _forcePcLibSync = true;
+                break;
+            case "playpclibrary":
+            {
+                bool shuf = cmdEl.TryGetProperty("shuffle", out var shEl) && shEl.ValueKind == JsonValueKind.True;
+                RunOnUi(() =>
+                {
+                    var all = _library.GetAllSongs().ToList();
+                    if (all.Count > 0)
+                    {
+                        if (shuf != _playback.IsShuffle) _playback.ToggleShuffle();
+                        int start = shuf ? Random.Shared.Next(all.Count) : 0;
+                        _playback.SetQueue(all, start, autoPlay: true);
+                    }
+                });
+                break;
+            }
+            case "uploadsongstophone":
+            {
+                var tid = cmdEl.TryGetProperty("transferId", out var tEl) ? (tEl.GetString() ?? "") : "";
+                var ids = new List<long>();
+                if (cmdEl.TryGetProperty("songIds", out var sIdsEl) && sIdsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var idItem in sIdsEl.EnumerateArray())
+                    {
+                        if (idItem.TryGetInt64(out var sid) && sid > 0) ids.Add(sid);
+                    }
+                }
+                if (ids.Count > 0 && !string.IsNullOrEmpty(tid))
+                {
+                    _ = Task.Run(() => UploadSongsToPhoneAsync(tid, ids));
+                }
+                break;
+            }
         }
     }
 
@@ -664,7 +747,159 @@ public sealed class PcRemoteService : IDisposable
         catch { }
     }
 
-    private static string? EncodeScaledArtBase64(string? artUri)
+    private static long ComputePcLibrarySignature(List<Song> songs)
+    {
+        unchecked
+        {
+            long sig = 17;
+            sig = sig * 31 + songs.Count;
+            foreach (var s in songs)
+            {
+                sig = sig * 31 + s.Id;
+                sig = sig * 31 + (s.Title?.GetHashCode(StringComparison.Ordinal) ?? 0);
+                sig = sig * 31 + (s.Artist?.GetHashCode(StringComparison.Ordinal) ?? 0);
+                sig = sig * 31 + (s.Album?.GetHashCode(StringComparison.Ordinal) ?? 0);
+                sig = sig * 31 + (s.ArtUri?.GetHashCode(StringComparison.Ordinal) ?? 0);
+                sig = sig * 31 + (s.IsFavorite ? 1 : 0);
+            }
+            return sig == 0 ? 1 : sig;
+        }
+    }
+
+    private async Task PushPcLibraryAsync(List<Song> songs, string host, int port, string code, CancellationToken ct)
+    {
+        try
+        {
+            var items = songs.Where(s => s.Id > 0).Select(s => new
+            {
+                id = s.Id,
+                fileName = s.FileName,
+                fileSize = s.FileSize,
+                title = s.Title,
+                artist = s.Artist,
+                album = s.Album,
+                durationMs = s.DurationMs,
+                trackNo = s.TrackNo,
+                year = s.Year,
+                mimeType = s.MimeType,
+                dateAddedSec = s.DateAddedSec,
+                isFavorite = s.IsFavorite,
+                genre = s.Genre,
+                hasArt = !string.IsNullOrEmpty(s.ArtUri) && File.Exists(s.ArtUri)
+            }).ToList();
+            var json = JsonSerializer.Serialize(items, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+            var url = $"http://{host}:{port}/pc-library?code={Uri.EscapeDataString(code)}";
+            using var req = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+            using var pushHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(20) };
+            using var pushCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            pushCts.CancelAfter(TimeSpan.FromSeconds(20));
+            using var resp = await pushHttp.SendAsync(req, pushCts.Token);
+        }
+        catch { }
+        finally
+        {
+            Volatile.Write(ref _pcLibPushBusy, 0);
+        }
+    }
+
+    private async Task PushPcArtBatchAsync(List<long> songIds, string host, int port, string code, CancellationToken ct)
+    {
+        try
+        {
+            var byId = _library.GetAllSongs().GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.First());
+            var items = new List<object>();
+            foreach (var sid in songIds)
+            {
+                if (byId.TryGetValue(sid, out var song) && !string.IsNullOrEmpty(song.ArtUri))
+                {
+                    var b64 = EncodeScaledArtBase64(song.ArtUri, 160, 72);
+                    if (!string.IsNullOrEmpty(b64))
+                    {
+                        items.Add(new { id = sid, artBase64 = b64 });
+                    }
+                }
+            }
+            if (items.Count > 0)
+            {
+                var json = JsonSerializer.Serialize(new { items }, new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase });
+                var url = $"http://{host}:{port}/pc-art-batch?code={Uri.EscapeDataString(code)}";
+                using var req = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = new StringContent(json, Encoding.UTF8, "application/json")
+                };
+                using var pushHttp = new HttpClient { Timeout = TimeSpan.FromSeconds(12) };
+                using var pushCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                pushCts.CancelAfter(TimeSpan.FromSeconds(12));
+                using var resp = await pushHttp.SendAsync(req, pushCts.Token);
+            }
+        }
+        catch { }
+        finally
+        {
+            Volatile.Write(ref _pcArtPushBusy, 0);
+        }
+    }
+
+    private async Task UploadSongsToPhoneAsync(string transferId, List<long> songIds)
+    {
+        var host = _phoneLink.Host;
+        var port = _phoneLink.Port;
+        var code = _phoneLink.CurrentCode;
+        if (string.IsNullOrEmpty(host) || string.IsNullOrEmpty(code)) return;
+
+        var byId = _library.GetAllSongs().GroupBy(s => s.Id).ToDictionary(g => g.Key, g => g.First());
+        using var uploadClient = new HttpClient { Timeout = TimeSpan.FromMinutes(3) };
+
+        for (int i = 0; i < songIds.Count; i++)
+        {
+            if (!_phoneLink.IsConnected || _disposed) break;
+            long sid = songIds[i];
+            byId.TryGetValue(sid, out var song);
+            string fileName = song?.FileName ?? $"song_{sid}.mp3";
+            string mime = song?.MimeType ?? "";
+            bool hasFile = song != null && !string.IsNullOrEmpty(song.FilePath) && File.Exists(song.FilePath);
+
+            try
+            {
+                if (!hasFile)
+                {
+                    var failUrl = $"http://{host}:{port}/upload-from-pc?code={Uri.EscapeDataString(code)}&transferId={Uri.EscapeDataString(transferId)}&songId={sid}&fileName={Uri.EscapeDataString(fileName)}&index={i}&total={songIds.Count}&failed=1";
+                    using var failReq = new HttpRequestMessage(HttpMethod.Post, failUrl)
+                    {
+                        Content = new ByteArrayContent(Array.Empty<byte>())
+                    };
+                    using var _ = await uploadClient.SendAsync(failReq);
+                    continue;
+                }
+
+                await using var fs = new FileStream(song!.FilePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 65536, useAsync: true);
+                using var content = new StreamContent(fs, 65536);
+                content.Headers.ContentType = new System.Net.Http.Headers.MediaTypeHeaderValue("application/octet-stream");
+                content.Headers.ContentLength = fs.Length;
+                var upUrl = $"http://{host}:{port}/upload-from-pc?code={Uri.EscapeDataString(code)}&transferId={Uri.EscapeDataString(transferId)}&songId={sid}&fileName={Uri.EscapeDataString(fileName)}&mime={Uri.EscapeDataString(mime)}&index={i}&total={songIds.Count}";
+                using var req = new HttpRequestMessage(HttpMethod.Post, upUrl) { Content = content };
+                using var resp = await uploadClient.SendAsync(req);
+            }
+            catch
+            {
+                try
+                {
+                    var failUrl = $"http://{host}:{port}/upload-from-pc?code={Uri.EscapeDataString(code)}&transferId={Uri.EscapeDataString(transferId)}&songId={sid}&fileName={Uri.EscapeDataString(fileName)}&index={i}&total={songIds.Count}&failed=1";
+                    using var failReq = new HttpRequestMessage(HttpMethod.Post, failUrl)
+                    {
+                        Content = new ByteArrayContent(Array.Empty<byte>())
+                    };
+                    using var _ = await uploadClient.SendAsync(failReq);
+                }
+                catch { }
+            }
+        }
+    }
+
+    private static string? EncodeScaledArtBase64(string? artUri, int maxWidth = 512, int quality = 80)
     {
         if (string.IsNullOrWhiteSpace(artUri) || !File.Exists(artUri)) return null;
         try
@@ -677,12 +912,12 @@ public sealed class PcRemoteService : IDisposable
             bi.BeginInit();
             bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
             bi.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreColorProfile;
-            bi.DecodePixelWidth = 512;
+            bi.DecodePixelWidth = maxWidth;
             bi.StreamSource = inStream;
             bi.EndInit();
             bi.Freeze();
 
-            var encoder = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 80 };
+            var encoder = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = quality };
             encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bi));
             using var outStream = new MemoryStream();
             encoder.Save(outStream);
