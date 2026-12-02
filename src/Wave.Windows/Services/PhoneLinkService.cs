@@ -28,6 +28,11 @@ public sealed class PhoneLinkService
         Timeout = TimeSpan.FromSeconds(10)
     };
 
+    private readonly HttpClient _downloadHttp = new()
+    {
+        Timeout = TimeSpan.FromMinutes(3)
+    };
+
     private readonly object _gate = new();
     private List<Song> _songs = new();
     private List<Playlist> _playlists = new();
@@ -570,21 +575,28 @@ public sealed class PhoneLinkService
         public List<long>? SongIds { get; set; }
     }
 
-    public async Task<int> CopySongsToPcAsync(List<long> songIds, string targetFolder, ILibraryService library)
+    public async Task<int> CopySongsToPcAsync(List<long> songIds, string targetFolder, ILibraryService library, Action<int, int>? onProgress = null)
     {
         if (!IsConnected || string.IsNullOrWhiteSpace(targetFolder)) return 0;
         Directory.CreateDirectory(targetFolder);
         int copied = 0;
+        int processed = 0;
+        int total = songIds.Count;
         List<Song> songsToImport = new();
 
         foreach (var id in songIds)
         {
             var song = Songs.FirstOrDefault(s => s.Id == id);
-            if (song == null) continue;
+            if (song == null)
+            {
+                processed++;
+                onProgress?.Invoke(processed, total);
+                continue;
+            }
 
             try
             {
-                var ext = Path.GetExtension(song.FileName); if (string.IsNullOrEmpty(ext)) ext = ".mp3";
+                var ext = Path.GetExtension(song.FileName);
                 if (string.IsNullOrEmpty(ext)) ext = ".mp3";
                 var safeName = $"{song.DisplayArtist} - {song.DisplayTitle}{ext}";
                 foreach (var c in Path.GetInvalidFileNameChars()) safeName = safeName.Replace(c, '_');
@@ -602,7 +614,7 @@ public sealed class PhoneLinkService
                 var streamUrl = $"http://{Host}:{Port}/stream/{realId}";
                 var req = new HttpRequestMessage(HttpMethod.Get, streamUrl);
                 req.Headers.Add("X-Wave-Code", _code);
-                using var resp = await _http.SendAsync(req);
+                using var resp = await _downloadHttp.SendAsync(req);
                 if (resp.IsSuccessStatusCode)
                 {
                     var bytes = await resp.Content.ReadAsByteArrayAsync();
@@ -616,7 +628,7 @@ public sealed class PhoneLinkService
                             var artUrl = $"http://{Host}:{Port}/art/{realId}";
                             var artReq = new HttpRequestMessage(HttpMethod.Get, artUrl);
                             artReq.Headers.Add("X-Wave-Code", _code);
-                            using var artResp = await _http.SendAsync(artReq);
+                            using var artResp = await _downloadHttp.SendAsync(artReq);
                             if (artResp.IsSuccessStatusCode)
                             {
                                 var artBytes = await artResp.Content.ReadAsByteArrayAsync();
@@ -652,6 +664,11 @@ public sealed class PhoneLinkService
             catch (Exception ex)
             {
                 WaveLogger.Error($"Failed to copy phone song {id} to PC", ex);
+            }
+            finally
+            {
+                processed++;
+                onProgress?.Invoke(processed, total);
             }
         }
 

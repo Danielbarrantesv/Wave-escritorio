@@ -53,8 +53,9 @@
                         <div id="selection-bar" class="selection-bar hidden">
                             <span id="selection-count">0 seleccionadas</span>
                             <div class="selection-actions">
-                                <button class="btn-primary small" onclick="addSelectionToPlaylist()">Agregar a playlist</button>
-                                <button class="btn-icon" onclick="deleteSelection()" title="Eliminar"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
+                                <button id="sel-btn-copy-pc" class="btn-primary small hidden" onclick="copyPhoneSongsToPc()">Copiar a la computadora</button>
+                                <button id="sel-btn-playlist" class="btn-primary small" onclick="addSelectionToPlaylist()">Agregar a playlist</button>
+                                <button id="sel-btn-delete" class="btn-icon" onclick="deleteSelection()" title="Eliminar"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6 19c0 1.1.9 2 2 2h8c1.1 0 2-.9 2-2V7H6v12zM19 4h-3.5l-1-1h-5l-1 1H5v2h14V4z"/></svg></button>
                                 <button class="btn-icon" onclick="clearSelection()" title="Limpiar selección"><svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M6.4,19L5,17.6L10.6,12L5,6.4L6.4,5L12,10.6L17.6,5L19,6.4L13.4,12L19,17.6L17.6,19L12,13.4L6.4,19Z"/></svg></button>
                             </div>
                         </div>

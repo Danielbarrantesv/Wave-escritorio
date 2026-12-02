@@ -19,6 +19,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     WaveAPI.init();
     WaveAPI.onPlaybackChanged = onPlaybackChanged;
     WaveAPI.onImportProgress = onImportProgress;
+    WaveAPI.onPhoneCopyProgress = (state) => {
+        if (!state) return;
+        const pct = state.total > 0 ? Math.round((state.current / state.total) * 100) : 0;
+        const fill = document.getElementById('import-progress-fill');
+        if (fill) fill.style.width = pct + '%';
+        const count = document.getElementById('import-count');
+        if (count) count.textContent = `Copiando ${state.current} / ${state.total} (${pct}%)`;
+    };
     WaveAPI.onPhoneStateChanged = async (status) => {
         const wasConnected = phoneLinkState.connected;
         const wasActive = phoneLinkState.active;
@@ -867,10 +875,7 @@ function renderSongRange(startIdx, endIdx) {
             : '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/></svg>';
         const favSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12,21.35l-1.45-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78-3.4,6.86-8.55,11.54L12,21.35z"/></svg>';
         const favClass = s.isFavorite ? 'fav-btn active' : 'fav-btn';
-        const isRemote = s.id < 0;
-        const checkHtml = isRemote
-            ? `<div class="song-check" style="visibility:hidden;pointer-events:none"></div>`
-            : `<div class="song-check" onclick="event.stopPropagation(); toggleRowSelection(${s.id}, event)">${checkIcon}</div>`;
+        const checkHtml = `<div class="song-check" onclick="event.stopPropagation(); toggleRowSelection(${s.id}, event)">${checkIcon}</div>`;
         const favHtml = `<button class="${favClass}" onclick="event.stopPropagation(); toggleFavorite(${s.id})">${favSvg}</button>`;
         html += `<div class="song-row${selClass}" data-id="${s.id}" oncontextmenu="showContextMenu(event, ${s.id})">
             ${checkHtml}
@@ -895,7 +900,12 @@ function onSongsScroll() {
 }
 
 function toggleRowSelection(id, e) {
-    if (id < 0) return;
+    if (id == null || id === 0) return;
+    if (e && e.shiftKey && lastClickedId !== null && lastClickedId !== id) {
+        selectRange(lastClickedId, id);
+        lastClickedId = id;
+        return;
+    }
     if (selectedSongIds.has(id)) selectedSongIds.delete(id);
     else selectedSongIds.add(id);
     lastClickedId = id;
@@ -903,14 +913,16 @@ function toggleRowSelection(id, e) {
 }
 
 function selectRange(fromId, toId) {
-    if (fromId < 0 || toId < 0) return;
+    if (fromId == null || toId == null) return;
     const fromIdx = filteredSongs.findIndex(s => s.id === fromId);
     const toIdx = filteredSongs.findIndex(s => s.id === toId);
     if (fromIdx < 0 || toIdx < 0) return;
     const lo = Math.min(fromIdx, toIdx);
     const hi = Math.max(fromIdx, toIdx);
+    const isRemoteRange = fromId < 0;
     for (let i = lo; i <= hi; i++) {
-        if (filteredSongs[i].id > 0) selectedSongIds.add(filteredSongs[i].id);
+        const sid = filteredSongs[i].id;
+        if (sid !== 0 && (isRemoteRange ? sid < 0 : sid > 0)) selectedSongIds.add(sid);
     }
     renderSongs();
 }
@@ -921,7 +933,7 @@ function clearSelection() {
 }
 
 function selectAll() {
-    filteredSongs.forEach(s => selectedSongIds.add(s.id));
+    filteredSongs.forEach(s => { if (s.id !== 0) selectedSongIds.add(s.id); });
     renderSongs();
 }
 
@@ -934,6 +946,16 @@ function updateSelectionBar() {
         bar.classList.remove('hidden');
         count.textContent = `${n} seleccionada${n > 1 ? 's' : ''}`;
         document.body.classList.add('has-selection');
+        const isPhoneSel = phoneLinkState.active || Array.from(selectedSongIds).some(id => id < 0);
+        const copyBtn = document.getElementById('sel-btn-copy-pc');
+        const plBtn = document.getElementById('sel-btn-playlist');
+        const delBtn = document.getElementById('sel-btn-delete');
+        if (copyBtn) {
+            copyBtn.classList.toggle('hidden', !isPhoneSel);
+            copyBtn.textContent = n > 1 ? `Copiar ${n} a la computadora` : 'Copiar a la computadora';
+        }
+        if (plBtn) plBtn.classList.toggle('hidden', isPhoneSel);
+        if (delBtn) delBtn.classList.toggle('hidden', isPhoneSel);
     } else {
         bar.classList.add('hidden');
         document.body.classList.remove('has-selection');
@@ -941,7 +963,7 @@ function updateSelectionBar() {
 }
 
 async function addSelectionToPlaylist() {
-    const ids = Array.from(selectedSongIds);
+    const ids = Array.from(selectedSongIds).filter(id => id > 0);
     if (ids.length === 0) return;
     const playlists = await WaveAPI.call('playlists.getAll') || [];
     const playableLists = playlists.filter(p => p.name !== 'Favoritos');
@@ -989,7 +1011,7 @@ async function addSelectionToPlaylist() {
 }
 
 async function deleteSelection() {
-    const ids = Array.from(selectedSongIds);
+    const ids = Array.from(selectedSongIds).filter(id => id > 0);
     if (ids.length === 0) return;
     if (currentPlaylist) {
         if (await modalConfirm(t('remove_from_playlist'), tf('remove_from_playlist_confirm_multi', { n: ids.length, name: currentPlaylist.name }))) {
@@ -1011,7 +1033,7 @@ async function deleteSelection() {
 // Borrar canciones de la biblioteca Y mover los archivos a la papelera de reciclaje
 async function deleteSelectionAndFile() {
     hideContextMenu();
-    const ids = Array.from(selectedSongIds);
+    const ids = Array.from(selectedSongIds).filter(id => id > 0);
     if (ids.length === 0) return;
     const n = ids.length;
     if (await modalConfirm(t('delete_files_title'),
@@ -1030,7 +1052,7 @@ async function deleteSelectionAndFile() {
 // Mover canciones seleccionadas a otra carpeta (archivo físico)
 async function moveSelectionToFolder() {
     hideContextMenu();
-    const ids = Array.from(selectedSongIds);
+    const ids = Array.from(selectedSongIds).filter(id => id > 0);
     if (ids.length === 0) return;
     // Seleccionar carpeta de destino
     const res = await WaveAPI.call('window.selectFolder', {});
@@ -1472,16 +1494,26 @@ function showContextMenu(e, songId) {
         const iconPlay = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
         const iconCopy = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M19 9h-4V3H9v6H5l7 7 7-7zM5 18v2h14v-2H5z"/></svg>';
         const iconFav = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12,21.35l-1.45-1.32C5.4,15.36 2,12.28 2,8.5 2,5.42 4.42,3 7.5,3c1.74,0 3.41,0.81 4.5,2.09C13.09,3.81 14.76,3 16.5,3 19.58,3 22,5.42 22,8.5c0,3.78-3.4,6.86-8.55,11.54L12,21.35z"/></svg>';
-        if (phoneLinkState.connected && phoneLinkState.active && !selectedSongIds.has(songId)) {
-            clearSelection(); selectedSongIds.add(songId); renderSongs();
+        const iconClear = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M6.4,19L5,17.6L10.6,12L5,6.4L6.4,5L12,10.6L17.6,5L19,6.4L13.4,12L19,17.6L17.6,19L12,13.4L6.4,19Z"/></svg>';
+        if (!selectedSongIds.has(songId)) {
+            selectedSongIds.clear();
+            selectedSongIds.add(songId);
+            lastClickedId = songId;
+            renderSongs();
         }
         const nSel = selectedSongIds.size > 0 ? selectedSongIds.size : 1;
-        const copyLabel = nSel > 1 ? `Copiar ${nSel} canciones a la computadora` : 'Copiar a la computadora';
-        let items = `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
+        const copyLabel = nSel > 1 ? `Copiar ${nSel} canciones a la computadora...` : 'Copiar a la computadora...';
+        let items = '';
         if (nSel === 1) {
+            items += `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
             items += `<div class="ctx-item" onclick="hideContextMenu();toggleFavorite(${songId})">${iconFav}<span>${song.isFavorite ? t('remove_from_favorites') : t('add_to_favorites')}</span></div>`;
+            items += `<div class="ctx-separator"></div>`;
         }
         items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc(${songId})">${iconCopy}<span>${copyLabel}</span></div>`;
+        if (nSel > 1) {
+            items += `<div class="ctx-separator"></div>`;
+            items += `<div class="ctx-item" onclick="hideContextMenu();clearSelection()">${iconClear}<span>Limpiar selección</span></div>`;
+        }
         menu.innerHTML = items;
         positionMenu(menu, e.clientX, e.clientY);
         return;
@@ -2101,6 +2133,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.41', title: 'Selección múltiple en canciones del celular', notes: ['Checkboxes, Shift+clic, Ctrl+clic y Ctrl+A habilitados en la lista del celular', 'Barra de selección y menú contextual para copiar varias canciones a la computadora con progreso en tiempo real'] },
         { ver: 'v2.0.40', title: 'Reconexión limpia PC ↔ Celular', notes: ['Corregido error al desconectar y volver a conectar sin reiniciar las apps', 'Evita bloqueos por código antiguo tras desconexión o cambio de código'] },
         { ver: 'v2.0.39', title: 'Biblioteca PC en celular y copiar canciones', notes: ['Ver y reproducir la música de la PC desde Wave Android al estar conectados', 'Copiar canciones de la PC a la carpeta elegida en el celular', 'Sincronización de portadas de la biblioteca PC hacia el celular'] },
         { ver: 'v2.0.38', title: 'Portada PC en celular e ícono de origen', notes: ['Envío de portada de canciones de la PC al celular durante el control remoto', 'Ícono compacto junto a la portada que indica si la canción es del celular o de la PC'] },
@@ -2131,8 +2164,7 @@ async function settingsShowChangelog() {
 
 // === Keyboard navigation helpers ===
 function selectAllVisible() {
-    if (phoneLinkState.active) return;
-    filteredSongs.forEach(s => { if (s.id > 0) selectedSongIds.add(s.id); });
+    filteredSongs.forEach(s => { if (s.id !== 0) selectedSongIds.add(s.id); });
     renderSongs();
 }
 
@@ -3357,6 +3389,7 @@ async function togglePhoneSource() {
     const nextActive = !phoneLinkState.active;
     const status = await WaveAPI.call('phone.setViewActive', { active: nextActive });
     selectedSongIds.clear();
+    lastClickedId = null;
     updatePhoneUI(status);
     currentPlaylist = null;
     await loadSongs();
@@ -3385,6 +3418,7 @@ async function refreshPhoneLibrary() {
 async function disconnectPhone() {
     const status = await WaveAPI.call('phone.disconnect');
     selectedSongIds.clear();
+    lastClickedId = null;
     updatePhoneUI(status || { connected: false, active: false });
     currentPlaylist = null;
     await loadSongs();
@@ -3394,21 +3428,40 @@ async function disconnectPhone() {
 
 
 async function copyPhoneSongsToPc(fallbackSongId) {
-    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : (fallbackSongId != null ? [fallbackSongId] : []);
+    const ids = selectedSongIds.size > 0
+        ? Array.from(selectedSongIds).filter(id => id < 0)
+        : (fallbackSongId != null && fallbackSongId < 0 ? [fallbackSongId] : []);
     if (ids.length === 0) return;
+
+    const folderRes = await WaveAPI.call('window.selectFolder', {
+        title: 'Selecciona la carpeta destino en la computadora'
+    });
+    if (!folderRes || folderRes.cancelled || !folderRes.path) return;
+
+    showImportOverlay(ids.length > 1
+        ? `Copiando ${ids.length} canciones a la computadora...`
+        : 'Copiando canción a la computadora...');
+    const countEl = document.getElementById('import-count');
+    if (countEl) countEl.textContent = `Copiando 0 / ${ids.length}`;
+
     try {
-        const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
+        const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids, folderPath: folderRes.path }, 0);
         if (res && res.success && res.count > 0) {
-            showToast('Copia exitosa', `Se copiaron ${res.count} canciones a ${res.folder}`, '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>');
-            await loadSongs();
+            const msg = res.count === 1
+                ? `Se copió 1 canción a ${res.folder}`
+                : `Se copiaron ${res.count} canciones a ${res.folder}`;
+            showToast('Copia exitosa', msg, '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>');
+            clearSelection();
+            if (!phoneLinkState.active) await loadSongs();
+        } else if (res && !res.cancelled) {
+            await modalAlert(t('error') || 'Error', 'No se pudieron copiar las canciones seleccionadas. Verifica la conexión con el celular.');
         }
     } catch (e) {
-        await modalAlert('Error', e.message || String(e));
+        await modalAlert(t('error') || 'Error', e.message || String(e));
+    } finally {
+        hideImportOverlay();
     }
 }
-
-
-
 
 async function refreshRemoteModalState() {
     try {
@@ -3442,21 +3495,6 @@ async function regenerateRemoteCode() {
     }
 }
 
-async function copyPhoneSongsToPc(fallbackSongId) {
-    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : (fallbackSongId != null ? [fallbackSongId] : []);
-    if (ids.length === 0) return;
-    try {
-        const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
-        if (res && res.success && res.count > 0) {
-            showToast('Copia exitosa', `Se copiaron ${res.count} canciones a ${res.folder}`, '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>');
-            await loadSongs();
-        }
-    } catch (e) {
-        await modalAlert('Error', e.message || String(e));
-    }
-}
-
-
 async function openRemoteModal() {
     try {
         const st = await WaveAPI.call('remote.status');
@@ -3471,19 +3509,5 @@ async function openRemoteModal() {
         );
     } catch (e) {
         showModal('Control remoto PC', `<div class="modal-message">Error: ${e.message}</div>`, `<button class="modal-btn modal-btn-primary" onclick="closeModal()">Cerrar</button>`);
-    }
-}
-
-async function copyPhoneSongsToPc(fallbackSongId) {
-    const ids = selectedSongIds.size > 0 ? Array.from(selectedSongIds) : (fallbackSongId != null ? [fallbackSongId] : []);
-    if (ids.length === 0) return;
-    try {
-        const res = await WaveAPI.call('phone.copySongsToPc', { songIds: ids });
-        if (res && res.success && res.count > 0) {
-            showToast('Copia exitosa', `Se copiaron ${res.count} canciones a ${res.folder}`, '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>');
-            await loadSongs();
-        }
-    } catch (e) {
-        await modalAlert('Error', e.message || String(e));
     }
 }

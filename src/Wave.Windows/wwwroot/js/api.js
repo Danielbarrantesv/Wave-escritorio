@@ -10,7 +10,8 @@ const NO_TIMEOUT_METHODS = new Set([
     'library.selectArtImage',
     'window.selectFolder',
     'window.exportLogs',
-    'backup.export'
+    'backup.export',
+    'phone.copySongsToPc'
 ]);
 
 const WaveAPI = {
@@ -58,10 +59,13 @@ const WaveAPI = {
             this.onImportProgress(state);
         } else if (event === 'phoneStateChanged' && this.onPhoneStateChanged) {
             this.onPhoneStateChanged(state);
+        } else if (event === 'phoneCopyProgress' && this.onPhoneCopyProgress) {
+            this.onPhoneCopyProgress(state);
         }
     },
 
     onPlaybackChanged: null,
     onImportProgress: null,
-    onPhoneStateChanged: null
+    onPhoneStateChanged: null,
+    onPhoneCopyProgress: null
 };

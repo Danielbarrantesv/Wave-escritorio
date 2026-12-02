@@ -175,7 +175,7 @@ public class WebViewBridge
             "window.toggleMiniPlayer" => ToggleMiniPlayer(),
             "window.openEqualizer" => OpenEqualizer(),
             "window.exportLogs" => ExportLogs(),
-            "window.selectFolder" => SelectFolder(),
+            "window.selectFolder" => SelectFolder(p),
 
             // Phone Link (Wave Android <-> PC)
             "phone.status" => _phoneLink?.GetStatus() ?? new { connected = false, active = false, deviceName = "", songCount = 0, playlistCount = 0, host = "", port = 45454 },
@@ -683,14 +683,17 @@ public class WebViewBridge
         }
     }
 
-    private object? SelectFolder()
+    private object? SelectFolder(JsonElement p)
     {
+        var title = p.ValueKind == JsonValueKind.Object && p.TryGetProperty("title", out var tEl) && !string.IsNullOrWhiteSpace(tEl.GetString())
+            ? tEl.GetString()!
+            : "Selecciona una carpeta de música";
         string? path = null;
         Application.Current.Dispatcher.Invoke(() =>
         {
             var dialog = new Microsoft.Win32.OpenFolderDialog
             {
-                Title = "Selecciona una carpeta de música"
+                Title = title
             };
             if (dialog.ShowDialog() == true) path = dialog.FolderName;
         });
@@ -926,7 +929,24 @@ public class WebViewBridge
             if (string.IsNullOrEmpty(folderPath)) return new { success = false, count = 0, cancelled = true };
         }
 
-        int copied = await _phoneLink.CopySongsToPcAsync(songIds, folderPath, _library);
+        int copied = await _phoneLink.CopySongsToPcAsync(songIds, folderPath, _library, (cur, total) =>
+        {
+            void Send()
+            {
+                try
+                {
+                    _webView.PostWebMessageAsString(JsonSerializer.Serialize(new
+                    {
+                        @event = "phoneCopyProgress",
+                        state = new { current = cur, total }
+                    }, JsonOpts));
+                }
+                catch { }
+            }
+            var disp = Application.Current?.Dispatcher;
+            if (disp != null && !disp.CheckAccess()) disp.BeginInvoke((Action)Send);
+            else Send();
+        });
         return new { success = true, count = copied, folder = folderPath };
     }
 
