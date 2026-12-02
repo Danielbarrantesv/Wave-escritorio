@@ -246,6 +246,142 @@ public sealed class PhoneLinkService
         return newFav;
     }
 
+    public async Task<(bool Ok, string? Error, Song? UpdatedSong)> EditRemoteSongAsync(
+        long virtualSongId,
+        string? title,
+        string? artist,
+        string? album,
+        string? genre,
+        string? artPath,
+        CancellationToken ct = default)
+    {
+        if (!IsConnected || string.IsNullOrEmpty(Host) || string.IsNullOrEmpty(_code))
+            return (false, "El celular no está conectado", null);
+
+        var origId = Math.Abs(virtualSongId);
+        if (origId == 0) return (false, "Canción inválida", null);
+
+        string? artBase64 = null;
+        if (!string.IsNullOrEmpty(artPath) && File.Exists(artPath))
+        {
+            try
+            {
+                var rawBytes = await File.ReadAllBytesAsync(artPath, ct);
+                if (rawBytes.Length > 0)
+                {
+                    using var inStream = new MemoryStream(rawBytes);
+                    var bi = new System.Windows.Media.Imaging.BitmapImage();
+                    bi.BeginInit();
+                    bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+                    bi.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreColorProfile;
+                    bi.DecodePixelWidth = 1024;
+                    bi.StreamSource = inStream;
+                    bi.EndInit();
+                    bi.Freeze();
+
+                    var encoder = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 88 };
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bi));
+                    using var outStream = new MemoryStream();
+                    encoder.Save(outStream);
+                    var jpegBytes = outStream.ToArray();
+                    if (jpegBytes.Length > 0)
+                        artBase64 = Convert.ToBase64String(jpegBytes);
+                }
+            }
+            catch
+            {
+                try
+                {
+                    var raw = await File.ReadAllBytesAsync(artPath, ct);
+                    if (raw.Length > 0 && raw.Length <= 2 * 1024 * 1024)
+                        artBase64 = Convert.ToBase64String(raw);
+                }
+                catch { }
+            }
+        }
+
+        string? cleanTitle = string.IsNullOrWhiteSpace(title) ? null : title.Trim();
+        string? cleanArtist = string.IsNullOrWhiteSpace(artist) ? null : artist.Trim();
+        string? cleanAlbum = string.IsNullOrWhiteSpace(album) ? null : album.Trim();
+        string? cleanGenre = string.IsNullOrWhiteSpace(genre) ? null : genre.Trim();
+
+        var payload = new
+        {
+            songId = origId,
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = cleanAlbum,
+            genre = cleanGenre,
+            artBase64
+        };
+        var json = JsonSerializer.Serialize(payload);
+        var url = $"http://{Host}:{Port}/edit-song?code={Uri.EscapeDataString(_code)}";
+        using var req = new HttpRequestMessage(HttpMethod.Post, url)
+        {
+            Content = new StringContent(json, Encoding.UTF8, "application/json")
+        };
+        using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        reqCts.CancelAfter(TimeSpan.FromSeconds(20));
+        using var resp = await _http.SendAsync(req, reqCts.Token);
+        var body = await resp.Content.ReadAsStringAsync(reqCts.Token);
+        if (!resp.IsSuccessStatusCode)
+            return (false, $"Error del celular ({(int)resp.StatusCode})", null);
+
+        bool hasArt = false;
+        using (var doc = JsonDocument.Parse(body))
+        {
+            if (doc.RootElement.TryGetProperty("ok", out var okEl) && okEl.ValueKind != JsonValueKind.True)
+            {
+                var errMsg = doc.RootElement.TryGetProperty("error", out var eEl) ? eEl.GetString() : "Error al actualizar";
+                return (false, errMsg, null);
+            }
+            if (doc.RootElement.TryGetProperty("hasArt", out var haEl))
+                hasArt = haEl.ValueKind == JsonValueKind.True;
+        }
+
+        var v = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var artUrl = hasArt ? $"http://{Host}:{Port}/art/{origId}?code={Uri.EscapeDataString(_code)}&v={v}" : null;
+
+        Song? updatedSong = null;
+        lock (_gate)
+        {
+            foreach (var s in _songs)
+            {
+                if (s.Id == virtualSongId)
+                {
+                    s.Title = cleanTitle ?? s.Title;
+                    s.Artist = cleanArtist;
+                    s.Album = cleanAlbum;
+                    s.Genre = cleanGenre;
+                    s.ArtUri = artUrl;
+                    updatedSong = s;
+                }
+            }
+            foreach (var kv in _playlistSongs)
+            {
+                foreach (var s in kv.Value)
+                {
+                    if (s.Id == virtualSongId)
+                    {
+                        s.Title = cleanTitle ?? s.Title;
+                        s.Artist = cleanArtist;
+                        s.Album = cleanAlbum;
+                        s.Genre = cleanGenre;
+                        s.ArtUri = artUrl;
+                    }
+                }
+                var plObj = _playlists.FirstOrDefault(p => p.Id == kv.Key);
+                if (plObj != null)
+                {
+                    plObj.CoverUri = kv.Value.FirstOrDefault(x => !string.IsNullOrEmpty(x.ArtUri))?.ArtUri;
+                }
+            }
+        }
+
+        StateChanged?.Invoke(this, EventArgs.Empty);
+        return (true, null, updatedSong);
+    }
+
     private async Task LoadLibraryFromPhoneAsync(string host, int port, string code, string deviceName, CancellationToken ct)
     {
         var baseUrl = $"http://{host}:{port}";
@@ -641,11 +777,54 @@ public sealed class PhoneLinkService
                         catch { }
                     }
 
+                    // Escribir metadatos y portada dentro del archivo copiado en PC
+                    long finalSize = bytes.Length;
+                    try
+                    {
+                        TagLib.Id3v2.Tag.DefaultVersion = 3;
+                        TagLib.Id3v2.Tag.ForceDefaultVersion = true;
+                        TagLib.Id3v2.Tag.DefaultEncoding = TagLib.StringType.UTF16;
+                        TagLib.Id3v2.Tag.ForceDefaultEncoding = true;
+                        using var tf = TagLib.File.Create(destPath);
+                        if (tf.GetTag(TagLib.TagTypes.Id3v2, true) is TagLib.Id3v2.Tag id3v2)
+                        {
+                            id3v2.Version = 3;
+                            id3v2.Flags = (TagLib.Id3v2.HeaderFlags)0;
+                        }
+                        if (!string.IsNullOrWhiteSpace(song.Title)) tf.Tag.Title = song.Title.Trim();
+                        if (!string.IsNullOrWhiteSpace(song.Artist))
+                        {
+                            tf.Tag.Performers = new[] { song.Artist.Trim() };
+                            if (tf.Tag.AlbumArtists == null || tf.Tag.AlbumArtists.Length == 0)
+                                tf.Tag.AlbumArtists = new[] { song.Artist.Trim() };
+                        }
+                        if (!string.IsNullOrWhiteSpace(song.Album)) tf.Tag.Album = song.Album.Trim();
+                        if (!string.IsNullOrWhiteSpace(song.Genre)) tf.Tag.Genres = new[] { song.Genre.Trim() };
+                        if (!string.IsNullOrEmpty(localArtPath) && File.Exists(localArtPath))
+                        {
+                            var artBytes = await File.ReadAllBytesAsync(localArtPath);
+                            if (artBytes.Length > 0)
+                            {
+                                var mime = (artBytes.Length >= 4 && artBytes[0] == 0x89 && artBytes[1] == 0x50) ? "image/png" : "image/jpeg";
+                                var pic = new TagLib.Picture(new TagLib.ByteVector(artBytes))
+                                {
+                                    Type = TagLib.PictureType.FrontCover,
+                                    MimeType = mime,
+                                    Description = "Cover"
+                                };
+                                tf.Tag.Pictures = new TagLib.IPicture[] { pic };
+                            }
+                        }
+                        tf.Save();
+                        finalSize = new FileInfo(destPath).Length;
+                    }
+                    catch { }
+
                     var localSong = new Song
                     {
                         FilePath = destPath,
                         FileName = Path.GetFileName(destPath),
-                        FileSize = bytes.Length,
+                        FileSize = finalSize,
                         Title = song.Title ?? song.FileName,
                         Artist = song.Artist,
                         Album = song.Album,

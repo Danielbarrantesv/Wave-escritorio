@@ -187,6 +187,7 @@ public class WebViewBridge
             "remote.setEnabled" => SetRemoteEnabled(p),
             "remote.status" => GetRemoteStatus(),
             "phone.copySongsToPc" => await CopySongsToPc(p),
+            "phone.editSong" => await EditPhoneSongAsync(p),
 
             _ => throw new NotImplementedException($"Method '{method}' not found")
         };
@@ -569,8 +570,227 @@ public class WebViewBridge
         }
     }
 
+    private static (byte[] Bytes, string Mime)? LoadNormalizedCover(string imagePath)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(imagePath) || !File.Exists(imagePath)) return null;
+            var raw = File.ReadAllBytes(imagePath);
+            if (raw.Length == 0) return null;
+
+            var ext = Path.GetExtension(imagePath).ToLowerInvariant();
+            bool isJpeg = raw.Length >= 3 && raw[0] == 0xFF && raw[1] == 0xD8 && raw[2] == 0xFF;
+            bool isPng = raw.Length >= 4 && raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47;
+            if ((isJpeg || isPng) && raw.Length <= 2 * 1024 * 1024)
+            {
+                return (raw, isPng ? "image/png" : "image/jpeg");
+            }
+
+            using var inStream = new MemoryStream(raw);
+            var bi = new System.Windows.Media.Imaging.BitmapImage();
+            bi.BeginInit();
+            bi.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
+            bi.CreateOptions = System.Windows.Media.Imaging.BitmapCreateOptions.IgnoreColorProfile;
+            if (raw.Length > 2 * 1024 * 1024) bi.DecodePixelWidth = 1200;
+            bi.StreamSource = inStream;
+            bi.EndInit();
+            bi.Freeze();
+
+            var encoder = new System.Windows.Media.Imaging.JpegBitmapEncoder { QualityLevel = 90 };
+            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bi));
+            using var outStream = new MemoryStream();
+            encoder.Save(outStream);
+            var jpeg = outStream.ToArray();
+            return jpeg.Length > 0 ? (jpeg, "image/jpeg") : (raw, ext == ".png" ? "image/png" : "image/jpeg");
+        }
+        catch
+        {
+            try
+            {
+                var raw = File.ReadAllBytes(imagePath);
+                if (raw.Length > 0) return (raw, "image/jpeg");
+            }
+            catch { }
+            return null;
+        }
+    }
+
     private object? EditSong(JsonElement p)
     {
+        var songId = p.GetProperty("songId").GetInt64();
+        var titleRaw = p.TryGetProperty("title", out var t) ? t.GetString() : null;
+        var artistRaw = p.TryGetProperty("artist", out var a) ? a.GetString() : null;
+        var albumRaw = p.TryGetProperty("album", out var al) ? al.GetString() : null;
+        var genreRaw = p.TryGetProperty("genre", out var g) ? g.GetString() : null;
+        var artPath = p.TryGetProperty("artPath", out var ap) ? ap.GetString() : null;
+
+        var song = _library.GetAllSongs().FirstOrDefault(s => s.Id == songId);
+        if (song == null)
+            return new { success = false, tagSaved = false, error = "Canción no encontrada" };
+
+        string? dbTitle = string.IsNullOrWhiteSpace(titleRaw) ? null : titleRaw.Trim();
+        string? dbArtist = string.IsNullOrWhiteSpace(artistRaw) ? null : artistRaw.Trim();
+        string? dbAlbum = string.IsNullOrWhiteSpace(albumRaw) ? null : albumRaw.Trim();
+        string? dbGenre = string.IsNullOrWhiteSpace(genreRaw) ? null : genreRaw.Trim();
+
+        (byte[] Bytes, string Mime)? newCover = null;
+        string? newArtUri = song.ArtUri;
+        if (!string.IsNullOrEmpty(artPath) && File.Exists(artPath))
+        {
+            newCover = LoadNormalizedCover(artPath);
+            if (newCover != null)
+            {
+                try
+                {
+                    var artDir = Wave.Windows.Audio.TagReader.ArtDirectory;
+                    Directory.CreateDirectory(artDir);
+                    foreach (var oldFile in Directory.GetFiles(artDir, $"song_{songId}*.jpg"))
+                    {
+                        try { File.Delete(oldFile); } catch { }
+                    }
+                    foreach (var oldFile in Directory.GetFiles(artDir, $"song_{songId}*.png"))
+                    {
+                        try { File.Delete(oldFile); } catch { }
+                    }
+                    var extOut = newCover.Value.Mime == "image/png" ? ".png" : ".jpg";
+                    var destPath = Path.Combine(artDir, $"song_{songId}_{DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}{extOut}");
+                    File.WriteAllBytes(destPath, newCover.Value.Bytes);
+                    newArtUri = destPath;
+                }
+                catch (Exception ex)
+                {
+                    WaveLogger.Error("Error saving art image to cache", ex);
+                }
+            }
+        }
+
+        bool wasPlaying = false;
+        bool wasLoaded = false;
+        long positionMs = 0;
+        if (_playback.CurrentSong != null && _playback.CurrentSong.Id == songId)
+        {
+            wasPlaying = _playback.IsPlaying;
+            wasLoaded = _audioEngine.LengthMs > 0 || wasPlaying;
+            positionMs = _playback.PositionMs;
+            _playback.Pause();
+            _audioEngine.ReleaseFile();
+            System.Threading.Thread.Sleep(150);
+        }
+
+        bool tagSaved = false;
+        string? tagError = null;
+        long newFileSize = song.FileSize;
+        long newLastModified = song.LastModified;
+
+        try
+        {
+            if (File.Exists(song.FilePath))
+            {
+                var attrs = File.GetAttributes(song.FilePath);
+                if ((attrs & FileAttributes.ReadOnly) != 0)
+                    File.SetAttributes(song.FilePath, attrs & ~FileAttributes.ReadOnly);
+
+                TagLib.Id3v2.Tag.DefaultVersion = 3;
+                TagLib.Id3v2.Tag.ForceDefaultVersion = true;
+                TagLib.Id3v2.Tag.DefaultEncoding = TagLib.StringType.UTF16;
+                TagLib.Id3v2.Tag.ForceDefaultEncoding = true;
+
+                using var tagFile = TagLib.File.Create(song.FilePath);
+                if (tagFile.GetTag(TagLib.TagTypes.Id3v2, true) is TagLib.Id3v2.Tag id3v2)
+                {
+                    id3v2.Version = 3;
+                    id3v2.Flags = (TagLib.Id3v2.HeaderFlags)0;
+                }
+
+                var oldFirstArtist = tagFile.Tag.FirstArtist;
+                tagFile.Tag.Title = dbTitle ?? string.Empty;
+                tagFile.Tag.Performers = dbArtist != null ? new[] { dbArtist } : Array.Empty<string>();
+                if (dbArtist != null && (tagFile.Tag.AlbumArtists == null || tagFile.Tag.AlbumArtists.Length == 0 || string.Equals(tagFile.Tag.FirstAlbumArtist, oldFirstArtist, StringComparison.OrdinalIgnoreCase)))
+                {
+                    tagFile.Tag.AlbumArtists = new[] { dbArtist };
+                }
+                else if (dbArtist == null && string.Equals(tagFile.Tag.FirstAlbumArtist, oldFirstArtist, StringComparison.OrdinalIgnoreCase))
+                {
+                    tagFile.Tag.AlbumArtists = Array.Empty<string>();
+                }
+                tagFile.Tag.Album = dbAlbum ?? string.Empty;
+                tagFile.Tag.Genres = dbGenre != null ? new[] { dbGenre } : Array.Empty<string>();
+
+                var coverToEmbed = newCover;
+                if (coverToEmbed == null && (tagFile.Tag.Pictures == null || tagFile.Tag.Pictures.Length == 0)
+                    && !string.IsNullOrEmpty(newArtUri) && File.Exists(newArtUri))
+                {
+                    coverToEmbed = LoadNormalizedCover(newArtUri);
+                }
+                if (coverToEmbed != null)
+                {
+                    var pic = new TagLib.Picture(new TagLib.ByteVector(coverToEmbed.Value.Bytes))
+                    {
+                        Type = TagLib.PictureType.FrontCover,
+                        MimeType = coverToEmbed.Value.Mime,
+                        Description = "Cover"
+                    };
+                    tagFile.Tag.Pictures = new TagLib.IPicture[] { pic };
+                }
+
+                tagFile.Save();
+                tagSaved = true;
+
+                var fi = new FileInfo(song.FilePath);
+                if (fi.Exists)
+                {
+                    newFileSize = fi.Length;
+                    newLastModified = new DateTimeOffset(fi.LastWriteTime).ToUnixTimeSeconds();
+                }
+            }
+            else
+            {
+                tagError = "El archivo de audio no existe en disco";
+            }
+        }
+        catch (Exception ex)
+        {
+            tagError = ex.Message;
+            WaveLogger.Error("Error saving tags to file", ex);
+        }
+        finally
+        {
+            if (wasLoaded && File.Exists(song.FilePath))
+            {
+                try
+                {
+                    _audioEngine.Load(song.FilePath);
+                    _playback.Seek(positionMs);
+                    if (wasPlaying) _playback.Play();
+                }
+                catch (Exception ex)
+                {
+                    WaveLogger.Error("EditSong: error reloading playback", ex);
+                }
+            }
+        }
+
+        Wave.Windows.Data.SqliteDatabase.Instance.Connection.Execute(
+            "UPDATE songs SET title = @title, artist = @artist, album = @album, genre = @genre, art_uri = @artUri, file_size = @fileSize, last_modified = @lastModified WHERE id = @songId",
+            new { title = dbTitle, artist = dbArtist, album = dbAlbum, genre = dbGenre, artUri = newArtUri, fileSize = newFileSize, lastModified = newLastModified, songId });
+
+        song.Title = dbTitle;
+        song.Artist = dbArtist;
+        song.Album = dbAlbum;
+        song.Genre = dbGenre;
+        song.ArtUri = newArtUri;
+        song.FileSize = newFileSize;
+        song.LastModified = newLastModified;
+
+        _playback.UpdateSongMetadataInQueue(songId, dbTitle, dbArtist, dbAlbum, dbGenre, newArtUri, newFileSize);
+        return new { success = true, tagSaved, tagError, song };
+    }
+
+    private async Task<object?> EditPhoneSongAsync(JsonElement p)
+    {
+        if (_phoneLink == null || !_phoneLink.IsConnected)
+            return new { success = false, error = "El celular no está conectado" };
+
         var songId = p.GetProperty("songId").GetInt64();
         var title = p.TryGetProperty("title", out var t) ? t.GetString() : null;
         var artist = p.TryGetProperty("artist", out var a) ? a.GetString() : null;
@@ -578,62 +798,19 @@ public class WebViewBridge
         var genre = p.TryGetProperty("genre", out var g) ? g.GetString() : null;
         var artPath = p.TryGetProperty("artPath", out var ap) ? ap.GetString() : null;
 
-        // Update DB
-        Wave.Windows.Data.SqliteDatabase.Instance.Connection.Execute(
-            "UPDATE songs SET title = @title, artist = @artist, album = @album, genre = @genre WHERE id = @songId",
-            new { title, artist, album, genre, songId });
-
-        var song = _library.GetAllSongs().FirstOrDefault(s => s.Id == songId);
-        if (song == null) return null;
-
-        // Update art_uri in DB if new image provided
-        if (!string.IsNullOrEmpty(artPath) && System.IO.File.Exists(artPath))
+        var (ok, err, updatedSong) = await _phoneLink.EditRemoteSongAsync(songId, title, artist, album, genre, artPath);
+        if (ok && updatedSong != null)
         {
-            try
-            {
-                // Copy image to art cache
-                var artDir = Wave.Windows.Audio.TagReader.ArtDirectory;
-                var destPath = Path.Combine(artDir, $"song_{songId}.jpg");
-                System.IO.File.Copy(artPath, destPath, true);
-                Wave.Windows.Data.SqliteDatabase.Instance.Connection.Execute(
-                    "UPDATE songs SET art_uri = @artUri WHERE id = @songId",
-                    new { artUri = destPath, songId });
-                song.ArtUri = destPath;
-            }
-            catch (Exception ex)
-            {
-                WaveLogger.Error("Error saving art image", ex);
-            }
+            _playback.UpdateSongMetadataInQueue(
+                songId,
+                updatedSong.Title,
+                updatedSong.Artist,
+                updatedSong.Album,
+                updatedSong.Genre,
+                updatedSong.ArtUri
+            );
         }
-
-        // Also update the actual file tags using TagLib#
-        try
-        {
-            if (System.IO.File.Exists(song.FilePath))
-            {
-                var tagFile = TagLib.File.Create(song.FilePath);
-                if (title != null) tagFile.Tag.Title = title;
-                if (artist != null) tagFile.Tag.Performers = new[] { artist };
-                if (album != null) tagFile.Tag.Album = album;
-                if (genre != null) tagFile.Tag.Genres = new[] { genre };
-                // Save cover art to file tags
-                if (!string.IsNullOrEmpty(artPath) && System.IO.File.Exists(artPath))
-                {
-                    try
-                    {
-                        var pic = new TagLib.Picture(artPath);
-                        tagFile.Tag.Pictures = new[] { pic };
-                    }
-                    catch { /* ignore image errors */ }
-                }
-                tagFile.Save();
-            }
-        }
-        catch (Exception ex)
-        {
-            WaveLogger.Error("Error saving tags to file", ex);
-        }
-        return null;
+        return new { success = ok, error = err, song = updatedSong };
     }
 
     /// <summary>Abre selector de imagen y retorna la ruta del archivo seleccionado.</summary>

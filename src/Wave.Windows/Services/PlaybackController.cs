@@ -418,7 +418,7 @@ public partial class PlaybackController : ObservableObject, IDisposable
         // Aquí solo manejamos el caso de "canción terminó naturalmente → saltar a la siguiente".
 
         // Si terminó naturalmente (no por Stop()) y llegó al final
-        if (e.Exception == null && _engine.PositionMs >= _engine.LengthMs - 100)
+        if (e.Exception == null && _engine.LengthMs > 0 && _engine.PositionMs >= _engine.LengthMs - 100)
         {
             if (RepeatOne)
             {

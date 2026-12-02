@@ -553,16 +553,39 @@ public sealed class PcRemoteService : IDisposable
                                 RunOnUi(() =>
                                 {
                                     var byId = _phoneLink.Songs.ToDictionary(s => s.Id);
+                                    long curUpdatedId = 0;
                                     if (_playback.CurrentSong != null && _playback.CurrentSong.Id < 0 && byId.TryGetValue(_playback.CurrentSong.Id, out var curUpd))
                                     {
                                         _playback.CurrentSong.IsFavorite = curUpd.IsFavorite;
+                                        _playback.CurrentSong.Title = curUpd.Title;
+                                        _playback.CurrentSong.Artist = curUpd.Artist;
+                                        _playback.CurrentSong.Album = curUpd.Album;
+                                        _playback.CurrentSong.Genre = curUpd.Genre;
+                                        if (!string.IsNullOrEmpty(curUpd.ArtUri)) _playback.CurrentSong.ArtUri = curUpd.ArtUri;
+                                        curUpdatedId = curUpd.Id;
                                     }
                                     foreach (var qSong in _playback.Queue)
                                     {
                                         if (qSong.Id < 0 && byId.TryGetValue(qSong.Id, out var qUpd))
                                         {
                                             qSong.IsFavorite = qUpd.IsFavorite;
+                                            qSong.Title = qUpd.Title;
+                                            qSong.Artist = qUpd.Artist;
+                                            qSong.Album = qUpd.Album;
+                                            qSong.Genre = qUpd.Genre;
+                                            if (!string.IsNullOrEmpty(qUpd.ArtUri)) qSong.ArtUri = qUpd.ArtUri;
                                         }
+                                    }
+                                    if (curUpdatedId != 0 && _playback.CurrentSong != null)
+                                    {
+                                        _playback.UpdateSongMetadataInQueue(
+                                            _playback.CurrentSong.Id,
+                                            _playback.CurrentSong.Title,
+                                            _playback.CurrentSong.Artist,
+                                            _playback.CurrentSong.Album,
+                                            _playback.CurrentSong.Genre,
+                                            _playback.CurrentSong.ArtUri
+                                        );
                                     }
                                 });
                             }
@@ -784,6 +807,7 @@ public sealed class PcRemoteService : IDisposable
                 sig = sig * 31 + (s.Title?.GetHashCode(StringComparison.Ordinal) ?? 0);
                 sig = sig * 31 + (s.Artist?.GetHashCode(StringComparison.Ordinal) ?? 0);
                 sig = sig * 31 + (s.Album?.GetHashCode(StringComparison.Ordinal) ?? 0);
+                sig = sig * 31 + (s.Genre?.GetHashCode(StringComparison.Ordinal) ?? 0);
                 sig = sig * 31 + (s.ArtUri?.GetHashCode(StringComparison.Ordinal) ?? 0);
                 sig = sig * 31 + (s.IsFavorite ? 1 : 0);
             }

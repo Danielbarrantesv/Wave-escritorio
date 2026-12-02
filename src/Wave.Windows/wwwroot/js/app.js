@@ -50,9 +50,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (window._lastPlaybackState && window._lastPlaybackState.currentSong && window._lastPlaybackState.currentSong.id < 0) {
                 const newState = await WaveAPI.call('playback.getState');
                 if (newState) {
-                    window._lastPlaybackState = newState;
-                    const favBtn = document.getElementById('btn-fav');
-                    if (favBtn) favBtn.classList.toggle('active', !!newState.currentSong?.isFavorite);
+                    onPlaybackChanged(newState);
                 }
             }
         }
@@ -1505,8 +1503,10 @@ function showContextMenu(e, songId) {
         const copyLabel = nSel > 1 ? `Copiar ${nSel} canciones a la computadora...` : 'Copiar a la computadora...';
         let items = '';
         if (nSel === 1) {
+            const iconEditPhone = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M4.5,14V12.5h7V14h-7Zm0-4V8.5h11V10H4.5Zm0-4V4.5h11V6H4.5Zm8.62,13.5V16.86l5.43-5.4q0.19-0.19 0.4-0.26t0.43-0.08q0.24,0 0.46,0.09t0.4,0.27l0.93,0.93q0.16,0.19 0.25,0.4t0.09,0.43t-0.08,0.44T21.16,14.1l-5.4,5.4H13.12Zm7.19-6.26l-0.92-0.93l0.92,0.93Zm-6,5.07h0.95l3.25-3.26l-0.46-0.47L17.58,14.1l-3.27,3.26v0.95Zm3.74-3.74L17.58,14.1l0.92,0.94l-0.46-0.47Z"/></svg>';
             items += `<div class="ctx-item" onclick="hideContextMenu();playSong(${songId})">${iconPlay}<span>Reproducir</span></div>`;
             items += `<div class="ctx-item" onclick="hideContextMenu();toggleFavorite(${songId})">${iconFav}<span>${song.isFavorite ? t('remove_from_favorites') : t('add_to_favorites')}</span></div>`;
+            items += `<div class="ctx-item" onclick="hideContextMenu();editSong(${songId})">${iconEditPhone}<span>${t('edit_info')}</span></div>`;
             items += `<div class="ctx-separator"></div>`;
         }
         items += `<div class="ctx-item" onclick="hideContextMenu();copyPhoneSongsToPc(${songId})">${iconCopy}<span>${copyLabel}</span></div>`;
@@ -1640,6 +1640,7 @@ async function editSong(songId) {
     hideContextMenu();
     const song = allSongs.find(s => s.id === songId);
     if (!song) return;
+    const isPhoneSong = song.id < 0;
 
     const iconTitle = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M8.78,17.46v-9H5.79V7.19h7.32V8.47H10.13v9H8.78Zm8.47,0.24q-0.99,0-1.6-0.62t-0.61-1.63v-4H13.69V10.29h1.35V8.12h1.28v2.18h1.85v1.16H16.33v3.76q0,0.58 0.31,0.93t0.78,0.35q0.19,0 0.39-0.06t0.4-0.17v1.27q-0.22,0.1-0.46,0.13t-0.5,0.04Z"/></svg>';
     const iconArtist = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M18.56,9.92h3.19v1.77h-2v5.37q0,0.94-0.65,1.6t-1.6,0.65t-1.6-0.65t-0.65-1.6t0.65-1.6t1.6-0.65q0.26,0 0.52,0.07t0.54,0.23V9.92ZM3.25,19.31V17.08q0-0.75 0.4-1.37t1.07-0.95q1.5-0.74 3-1.1t3.03-0.36q0.95,0 1.86,0.13t1.8,0.41q-0.34,0.25-0.61,0.57t-0.47,0.67q-0.61-0.14-1.27-0.21t-1.31-0.07q-1.38,0-2.71,0.33T5.4,16.1q-0.3,0.15-0.48,0.42T4.75,17.08v0.72h8.19q0.05,0.38 0.18,0.76t0.36,0.74H3.25Zm5.03-8.64Q7.25,9.64 7.25,8.19T8.28,5.72t2.47-1.03t2.47,1.03t1.03,2.47t-1.03,2.47t-2.47,1.03T8.28,10.67ZM12.16,9.6q0.59-0.59 0.59-1.41T12.16,6.78T10.75,6.19T9.34,6.78T8.75,8.19T9.34,9.6t1.41,0.59T12.16,9.6ZM10.75,8.19Zm0,9.62Z"/></svg>';
@@ -1651,16 +1652,24 @@ async function editSong(songId) {
     const alId = `edit-album-${Date.now()}`;
     const gId = `edit-genre-${Date.now()}`;
 
+    const initialTitle = song.title ?? song.displayTitle ?? '';
+    const initialArtist = song.artist ?? '';
+    const initialAlbum = song.album ?? '';
+    const initialArtVal = isPhoneSong ? '' : (song.artUri || '');
+    const artPlaceholder = isPhoneSong
+        ? (song.artUri ? 'Portada actual del celular (opcional)' : t('placeholder_art'))
+        : t('placeholder_art');
+
     let bodyHtml = '<div class="edit-form">';
-    bodyHtml += `<div class="edit-field">${iconTitle}<input type="text" id="${tId}" class="modal-input edit-input" placeholder="${t('placeholder_title')}" value="${escapeHtml(song.displayTitle || song.title || '')}" /></div>`;
-    bodyHtml += `<div class="edit-field">${iconArtist}<input type="text" id="${aId}" class="modal-input edit-input" placeholder="${t('placeholder_artist')}" value="${escapeHtml(song.displayArtist || song.artist || '')}" /></div>`;
-    bodyHtml += `<div class="edit-field">${iconAlbum}<input type="text" id="${alId}" class="modal-input edit-input" placeholder="${t('placeholder_album')}" value="${escapeHtml(song.displayAlbum || song.album || '')}" /></div>`;
+    bodyHtml += `<div class="edit-field">${iconTitle}<input type="text" id="${tId}" class="modal-input edit-input" placeholder="${t('placeholder_title')}" value="${escapeHtml(initialTitle)}" /></div>`;
+    bodyHtml += `<div class="edit-field">${iconArtist}<input type="text" id="${aId}" class="modal-input edit-input" placeholder="${t('placeholder_artist')}" value="${escapeHtml(initialArtist)}" /></div>`;
+    bodyHtml += `<div class="edit-field">${iconAlbum}<input type="text" id="${alId}" class="modal-input edit-input" placeholder="${t('placeholder_album')}" value="${escapeHtml(initialAlbum)}" /></div>`;
     bodyHtml += `<div class="edit-field">${iconGenre}<input type="text" id="${gId}" class="modal-input edit-input" placeholder="${t('placeholder_genre')}" value="${escapeHtml(song.genre || '')}" /></div>`;
     // Selector de imagen de portada
     const artId = `edit-art-${Date.now()}`;
     bodyHtml += `<div class="edit-field edit-art-field">
         <svg viewBox="0 0 24 24" fill="currentColor"><path d="M21 19V5c0-1.1-.9-2-2-2H5c-1.1 0-2 .9-2 2v14c0 1.1.9 2 2 2h14c1.1 0 2-.9 2-2zM8.5 13.5l2.5 3.01L14.5 12l4.5 6H5l3.5-4.5z"/></svg>
-        <input type="text" id="${artId}" class="modal-input edit-input" placeholder="${t('placeholder_art')}" value="${escapeHtml(song.artUri || '')}" readonly />
+        <input type="text" id="${artId}" class="modal-input edit-input" placeholder="${artPlaceholder}" value="${escapeHtml(initialArtVal)}" readonly />
         <button class="btn-primary small" onclick="selectArtImageForEdit('${artId}')">${t('browse')}</button>
     </div>`;
     bodyHtml += '</div>';
@@ -1680,11 +1689,48 @@ async function editSong(songId) {
             const album = document.getElementById(alId)?.value || '';
             const genre = document.getElementById(gId)?.value || '';
             const artPath = window._editArtPath || null;
-            await WaveAPI.call('library.editSong', { songId, title, artist, album, genre, artPath });
-            if (currentPlaylist) {
-                await selectPlaylist(currentPlaylist);
-            } else {
-                await loadSongs();
+
+            const checkSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M9 16.2L4.8 12l-1.4 1.4L9 19 21 7l-1.4-1.4L9 16.2z"/></svg>';
+            try {
+                if (isPhoneSong) {
+                    const res = await WaveAPI.call('phone.editSong', { songId, title, artist, album, genre, artPath }, 25000);
+                    if (!res || !res.success) {
+                        await modalAlert(t('edit_info_title'), res?.error || 'No se pudo actualizar la canción en el celular.');
+                        return;
+                    }
+                    await loadPlaylists();
+                    if (currentPlaylist) {
+                        await selectPlaylist(currentPlaylist);
+                    } else {
+                        await loadSongs();
+                    }
+                    if (window._lastPlaybackState?.currentSong?.id === songId) {
+                        const st = await WaveAPI.call('playback.getState');
+                        if (st) onPlaybackChanged(st);
+                    }
+                    showToast(t('edit_info_title'), 'Información actualizada en el celular', checkSvg);
+                } else {
+                    const res = await WaveAPI.call('library.editSong', { songId, title, artist, album, genre, artPath }, 20000);
+                    await loadPlaylists();
+                    if (currentPlaylist) {
+                        await selectPlaylist(currentPlaylist);
+                    } else {
+                        await loadSongs();
+                    }
+                    renderRecentSlider();
+                    renderArtistsSlider();
+                    if (window._lastPlaybackState?.currentSong?.id === songId) {
+                        const st = await WaveAPI.call('playback.getState');
+                        if (st) onPlaybackChanged(st);
+                    }
+                    if (res && res.tagSaved === false) {
+                        await modalAlert(t('edit_info_title'), `Se guardó en Wave, pero no se pudo escribir en el archivo de audio.${res.tagError ? '\n\n' + res.tagError : ''}`);
+                    } else {
+                        showToast(t('edit_info_title'), 'Información y portada guardadas en el archivo', checkSvg);
+                    }
+                }
+            } catch (err) {
+                await modalAlert(t('edit_info_title'), err?.message || 'Error guardando información.');
             }
         }
     }, 50);
@@ -2133,6 +2179,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.42', title: 'Edición real de metadatos, portadas y canciones del celular', notes: ['Editar información en PC ahora guarda título, artista, álbum, género y portada (ID3v2.3 UTF-16) directamente dentro del archivo de audio y actualiza el reproductor', 'Opción "Editar información" habilitada para canciones del celular conectado con actualización de portada y metadatos en vivo', 'Copiar canciones del celular a la computadora también escribe sus metadatos y portada en el archivo'] },
         { ver: 'v2.0.41', title: 'Selección múltiple en canciones del celular', notes: ['Checkboxes, Shift+clic, Ctrl+clic y Ctrl+A habilitados en la lista del celular', 'Barra de selección y menú contextual para copiar varias canciones a la computadora con progreso en tiempo real'] },
         { ver: 'v2.0.40', title: 'Reconexión limpia PC ↔ Celular', notes: ['Corregido error al desconectar y volver a conectar sin reiniciar las apps', 'Evita bloqueos por código antiguo tras desconexión o cambio de código'] },
         { ver: 'v2.0.39', title: 'Biblioteca PC en celular y copiar canciones', notes: ['Ver y reproducir la música de la PC desde Wave Android al estar conectados', 'Copiar canciones de la PC a la carpeta elegida en el celular', 'Sincronización de portadas de la biblioteca PC hacia el celular'] },

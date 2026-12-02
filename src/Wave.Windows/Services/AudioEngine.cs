@@ -195,6 +195,14 @@ public sealed class AudioEngine : IDisposable
         PlaybackStateChanged?.Invoke(this, PlaybackState.Stopped);
     }
 
+    /// <summary>Detiene la reproducción y libera el archivo en disco (para editar tags o mover).</summary>
+    public void ReleaseFile()
+    {
+        try { _waveOut?.Stop(); } catch { }
+        DisposeInternal();
+        PlaybackStateChanged?.Invoke(this, PlaybackState.Stopped);
+    }
+
     /// <summary>Salta a una posición específica en milisegundos.</summary>
     public void Seek(long positionMs)
     {
