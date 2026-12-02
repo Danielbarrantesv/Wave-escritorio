@@ -87,7 +87,7 @@ public sealed class PhoneLinkService
         StateChanged?.Invoke(this, EventArgs.Empty);
     }
 
-    public void Disconnect()
+    public void Disconnect(bool notifyPhone = true)
     {
         string prevHost;
         int prevPort;
@@ -107,7 +107,7 @@ public sealed class PhoneLinkService
             _playlists.Clear();
             _playlistSongs.Clear();
         }
-        if (!string.IsNullOrEmpty(prevHost) && !string.IsNullOrEmpty(prevCode))
+        if (notifyPhone && !string.IsNullOrEmpty(prevHost) && !string.IsNullOrEmpty(prevCode))
         {
             _ = Task.Run(async () =>
             {
@@ -128,6 +128,9 @@ public sealed class PhoneLinkService
         var (parsedHost, parsedPort, code) = ParseInputs(codeInput, manualHost);
         if (code.Length != 6 || !code.All(char.IsDigit))
             throw new ArgumentException("Ingresa el código de 6 dígitos que aparece en Wave de tu celular.");
+
+        if (IsConnected)
+            Disconnect(notifyPhone: false);
 
         string targetHost;
         int targetPort;

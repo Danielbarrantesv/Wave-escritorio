@@ -31,6 +31,7 @@ public sealed class PcRemoteService : IDisposable
     private volatile bool _forcePcLibSync;
     private int _pcLibPushBusy;
     private int _pcArtPushBusy;
+    private string _activeSyncSessionKey = "";
 
     public bool IsEnabled { get; private set; }
     public string Code => _code;
@@ -387,8 +388,21 @@ public sealed class PcRemoteService : IDisposable
 
     private void OnPhoneLinkChanged()
     {
-        if (_phoneLink.IsConnected) StartPhoneSyncLoop();
-        else { StopPhoneSyncLoop(); _ = NotifyConnectedPhoneAsync(false); }
+        if (_phoneLink.IsConnected)
+        {
+            var key = $"{_phoneLink.Host}:{_phoneLink.Port}:{_phoneLink.CurrentCode}";
+            if (_syncCts == null || !string.Equals(_activeSyncSessionKey, key, StringComparison.Ordinal))
+            {
+                _activeSyncSessionKey = key;
+                StartPhoneSyncLoop();
+            }
+        }
+        else
+        {
+            _activeSyncSessionKey = "";
+            StopPhoneSyncLoop();
+            _ = NotifyConnectedPhoneAsync(false);
+        }
     }
 
     private void StartPhoneSyncLoop()
@@ -513,7 +527,7 @@ public sealed class PcRemoteService : IDisposable
                     using var doc = JsonDocument.Parse(respBody);
                     if (doc.RootElement.TryGetProperty("disconnect", out var discEl) && discEl.ValueKind == JsonValueKind.True)
                     {
-                        RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(); });
+                        RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(notifyPhone: false); });
                         break;
                     }
                     if (doc.RootElement.TryGetProperty("commands", out var cmdsEl) && cmdsEl.ValueKind == JsonValueKind.Array)
@@ -585,6 +599,17 @@ public sealed class PcRemoteService : IDisposable
                 else
                 {
                     failCount++;
+                    if (resp.StatusCode == HttpStatusCode.Unauthorized && failCount >= 2 && _phoneLink.IsConnected)
+                    {
+                        RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(notifyPhone: false); });
+                        break;
+                    }
+                    if (failCount >= 8 && _phoneLink.IsConnected)
+                    {
+                        RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(notifyPhone: false); });
+                        break;
+                    }
+                    try { await Task.Delay(300, ct); } catch { break; }
                 }
             }
             catch (OperationCanceledException) { if (ct.IsCancellationRequested) break; }
@@ -593,7 +618,7 @@ public sealed class PcRemoteService : IDisposable
                 failCount++;
                 if (failCount >= 8 && _phoneLink.IsConnected)
                 {
-                    RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(); });
+                    RunOnUi(() => { _playback.ClearRemoteQueueIfActive(); _phoneLink.Disconnect(notifyPhone: false); });
                     break;
                 }
                 try { await Task.Delay(400, ct); } catch { break; }
