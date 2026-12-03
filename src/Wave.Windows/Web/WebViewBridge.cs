@@ -31,6 +31,8 @@ public class WebViewBridge
 
     private Views.MiniPlayerWindow? _miniPlayer;
     private Views.EqualizerWindow? _equalizer;
+    private System.Windows.Threading.DispatcherTimer? _spectrumTimer;
+    private bool _visualizerActive;
 
     public WebViewBridge(CoreWebView2 webView, ILibraryService library, IPlaylistService playlistService,
         PlaybackController playback, ILyricsService lyrics, IBackupService backup,
@@ -178,6 +180,7 @@ public class WebViewBridge
             "window.selectFolder" => SelectFolder(p),
             "window.startResize" => Invoke(() => StartWindowResize(p)),
             "window.isMaximized" => Application.Current.MainWindow?.WindowState == WindowState.Maximized,
+            "visualizer.setActive" => Invoke(() => SetVisualizerActive(p.TryGetProperty("active", out var a) && a.ValueKind == JsonValueKind.True)),
 
             // Phone Link (Wave Android <-> PC)
             "phone.status" => _phoneLink?.GetStatus() ?? new { connected = false, active = false, deviceName = "", songCount = 0, playlistCount = 0, host = "", port = 45454 },
@@ -1136,5 +1139,36 @@ public class WebViewBridge
         {
             mw.StartResize(edge);
         }
+    }
+
+    private void SetVisualizerActive(bool active)
+    {
+        _visualizerActive = active;
+        if (!active)
+        {
+            _spectrumTimer?.Stop();
+            return;
+        }
+        if (_spectrumTimer == null)
+        {
+            _spectrumTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render)
+            {
+                Interval = TimeSpan.FromMilliseconds(33)
+            };
+            _spectrumTimer.Tick += (_, _) =>{
+                if (!_visualizerActive) { _spectrumTimer?.Stop(); return; }
+                if (!_audioEngine.IsPlaying) return;
+                try
+                {
+                    _webView.PostWebMessageAsString(JsonSerializer.Serialize(new
+                    {
+                        @event = "spectrumUpdated",
+                        state = _audioEngine.GetSpectrumBands()
+                    }, JsonOpts));
+                }
+                catch { _spectrumTimer?.Stop(); }
+            };
+        }
+        _spectrumTimer.Start();
     }
 }

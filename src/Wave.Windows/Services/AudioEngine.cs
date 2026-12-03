@@ -22,6 +22,8 @@ public sealed class AudioEngine : IDisposable
     private float _volumeLevel = 1.0f;
     private float _playbackRate = 1.0f;
     private bool _disposed;
+    private readonly float[] _spectrumBands = new float[48];
+    private readonly object _spectrumLock = new();
 
     /// <summary>Se dispara cuando el estado de reproducción cambia (Play/Pause/Stop).</summary>
     public event EventHandler<PlaybackState>? PlaybackStateChanged;
@@ -128,6 +130,7 @@ public sealed class AudioEngine : IDisposable
 
             // Pipeline: source → visualizer → equalizer → volume → waveOut
             _visualizer = new VisualizerEngine(_sampleProvider, fftLength: 1024);
+            _visualizer.SpectrumUpdated += OnVisualizerSpectrum;
             _equalizer = new EqualizerSampleProvider(_visualizer);
             _volume = new VolumeSampleProvider(_equalizer) { Volume = _volumeLevel };
 
@@ -228,13 +231,53 @@ public sealed class AudioEngine : IDisposable
         _disposed = true;
     }
 
+    private void OnVisualizerSpectrum(object? sender, float[] magnitudes)
+    {
+        if (magnitudes == null || magnitudes.Length == 0) return;
+        const int bands = 48;
+        int n = magnitudes.Length;
+        lock (_spectrumLock)
+        {
+            for (int b = 0; b < bands; b++)
+            {
+                double t0 = (double)b / bands;
+                double t1 = (double)(b + 1) / bands;
+                int start = Math.Max(1, (int)Math.Pow(n - 1, t0));
+                int end = Math.Max(start + 1, (int)Math.Pow(n - 1, t1));
+                if (end > n) end = n;
+                float sum = 0f;
+                for (int k = start; k < end; k++) sum += magnitudes[k];
+                float avg = sum / Math.Max(1, end - start);
+                float norm = Math.Clamp(MathF.Log10(1f + avg * 28f) / 1.35f, 0f, 1f);
+                _spectrumBands[b] = norm > _spectrumBands[b]
+                    ? _spectrumBands[b] * 0.35f + norm * 0.65f
+                    : _spectrumBands[b] * 0.72f + norm * 0.28f;
+            }
+        }
+    }
+
+    public float[] GetSpectrumBands()
+    {
+        var copy = new float[48];
+        if (!IsPlaying) return copy;
+        lock (_spectrumLock)
+        {
+            Array.Copy(_spectrumBands, copy, 48);
+        }
+        return copy;
+    }
+
     private void DisposeInternal()
     {
+        if (_visualizer != null) _visualizer.SpectrumUpdated -= OnVisualizerSpectrum;
         _waveOut?.Dispose();
         _reader?.Dispose();
         _waveOut = null;
         _reader = null;
         _sampleProvider = null;
+        _visualizer = null;
+        _equalizer = null;
         _volume = null;
+        lock (_spectrumLock) { Array.Clear(_spectrumBands, 0, _spectrumBands.Length); }
     }
 }

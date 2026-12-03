@@ -61,11 +61,14 @@ const WaveAPI = {
             this.onPhoneStateChanged(state);
         } else if (event === 'phoneCopyProgress' && this.onPhoneCopyProgress) {
             this.onPhoneCopyProgress(state);
+        } else if (event === 'spectrumUpdated' && this.onSpectrumUpdated) {
+            this.onSpectrumUpdated(state);
         }
     },
 
     onPlaybackChanged: null,
     onImportProgress: null,
     onPhoneStateChanged: null,
-    onPhoneCopyProgress: null
+    onPhoneCopyProgress: null,
+    onSpectrumUpdated: null
 };

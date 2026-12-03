@@ -644,6 +644,77 @@ html[data-theme="light"] .lyric-line[data-ts]:hover {
     text-shadow: 0 0 20px rgba(var(--accent-rgb), 0.5);
 }
 
+
+/* Visualizador circular cuando no hay letra */
+#lyrics-content:has(.no-lyrics-visualizer) {
+    padding: 16px;
+    overflow: hidden;
+}
+.no-lyrics-visualizer {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    min-height: 280px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: hidden;
+}
+.no-lyrics-visualizer canvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    pointer-events: none;
+}
+.no-lyrics-center {
+    position: relative;
+    z-index: 2;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    pointer-events: none;
+    max-width: 148px;
+    padding: 10px;
+}
+.no-lyrics-note {
+    font-size: 20px;
+    line-height: 1;
+    margin-bottom: 6px;
+    opacity: 0.85;
+    color: var(--text);
+    text-shadow: 0 2px 12px rgba(0,0,0,0.65);
+}
+.no-lyrics-center p {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 1.3;
+    letter-spacing: 0.2px;
+    color: rgba(255,255,255,0.9);
+    text-shadow: 0 2px 12px rgba(0,0,0,0.85);
+}
+#side-panel.expanded .no-lyrics-center {
+    max-width: 240px;
+}
+#side-panel.expanded .no-lyrics-note {
+    font-size: 26px;
+}
+#side-panel.expanded .no-lyrics-center p {
+    font-size: 16px;
+}
+html[data-theme="light"] .no-lyrics-note {
+    color: rgba(0,0,0,0.78);
+    text-shadow: 0 1px 6px rgba(255,255,255,0.85);
+}
+html[data-theme="light"] .no-lyrics-center p {
+    color: rgba(0,0,0,0.82);
+    text-shadow: 0 1px 6px rgba(255,255,255,0.85);
+}
+
 /* Equalizer */
 .eq-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 32px; }
 .eq-header h2 { font-size: 22px; color: var(--text); text-shadow: 0 2px 8px rgba(0,0,0,0.8); }

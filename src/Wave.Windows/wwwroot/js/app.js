@@ -18,6 +18,14 @@ let lastClickedId = null;
 document.addEventListener('DOMContentLoaded', async () => {
     WaveAPI.init();
     WaveAPI.onPlaybackChanged = onPlaybackChanged;
+    WaveAPI.onSpectrumUpdated = (bands) => {
+        if (Array.isArray(bands) && bands.length > 0) {
+            for (let i = 0; i < Math.min(48, bands.length); i++) {
+                noLyricsVis.target[i] = bands[i];
+            }
+            noLyricsVis.lastPacketAt = performance.now();
+        }
+    };
     WaveAPI.onImportProgress = onImportProgress;
     WaveAPI.onPhoneCopyProgress = (state) => {
         if (!state) return;
@@ -444,12 +452,15 @@ function openSidePanel(mode) {
         lyricsContent.style.display = '';
         eqContent.style.display = 'none';
         settingsContent.style.display = 'none';
+        if (document.getElementById('no-lyrics-canvas')) startLyricsVisualizer();
     } else if (mode === 'eq') {
+        stopLyricsVisualizer();
         lyricsContent.style.display = 'none';
         eqContent.style.display = '';
         settingsContent.style.display = 'none';
         initEqualizerBands();
     } else if (mode === 'settings') {
+        stopLyricsVisualizer();
         lyricsContent.style.display = 'none';
         eqContent.style.display = 'none';
         settingsContent.style.display = '';
@@ -462,6 +473,7 @@ function openSidePanel(mode) {
 }
 
 function closeSidePanel() {
+    stopLyricsVisualizer();
     const panel = document.getElementById('side-panel');
     panel.classList.remove('open', 'expanded');
     panel.classList.add('closed');
@@ -1508,8 +1520,201 @@ function handleLyricsAndRecents(state) {
     }
 }
 
+const noLyricsVis = {
+    rafId: 0,
+    ro: null,
+    active: false,
+    smoothed: new Float32Array(48),
+    target: new Float32Array(48),
+    lastPacketAt: 0,
+    phase: 0
+};
+
+function stopLyricsVisualizer() {
+    if (noLyricsVis.rafId) {
+        cancelAnimationFrame(noLyricsVis.rafId);
+        noLyricsVis.rafId = 0;
+    }
+    if (noLyricsVis.ro) {
+        noLyricsVis.ro.disconnect();
+        noLyricsVis.ro = null;
+    }
+    if (noLyricsVis.active) {
+        noLyricsVis.active = false;
+        WaveAPI.call('visualizer.setActive', { active: false }).catch(() => {});
+    }
+}
+
+function startLyricsVisualizer() {
+    stopLyricsVisualizer();
+    const wrap = document.getElementById('no-lyrics-visualizer');
+    const canvas = document.getElementById('no-lyrics-canvas');
+    if (!wrap || !canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const resize = () => {
+        const dpr = Math.min(window.devicePixelRatio || 1, 2);
+        const w = Math.max(100, wrap.clientWidth);
+        const h = Math.max(100, wrap.clientHeight);
+        canvas.width = Math.round(w * dpr);
+        canvas.height = Math.round(h * dpr);
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    };
+    resize();
+    if (typeof ResizeObserver !== 'undefined') {
+        noLyricsVis.ro = new ResizeObserver(resize);
+        noLyricsVis.ro.observe(wrap);
+    }
+
+    noLyricsVis.active = true;
+    WaveAPI.call('visualizer.setActive', { active: true }).catch(() => {});
+
+    let prevNow = performance.now();
+    const SAMPLES = 128;
+    const BARS = 72;
+    const RINGS = 7;
+
+    const frame = (now) => {
+        if (!noLyricsVis.active || !document.body.contains(canvas)) {
+            noLyricsVis.rafId = 0;
+            return;
+        }
+        const dt = Math.min(0.05, Math.max(0.001, (now - prevNow) / 1000));
+        prevNow = now;
+        const t = now * 0.001;
+
+        const isPlaying = !!(window._lastPlaybackState && window._lastPlaybackState.isPlaying);
+        const hasRecentAudio = isPlaying && (now - noLyricsVis.lastPacketAt < 220);
+        noLyricsVis.phase += dt * (isPlaying ? 1.8 : 0.45);
+
+        let energy = 0;
+        for (let i = 0; i < 48; i++) {
+            let desired;
+            if (hasRecentAudio) {
+                desired = noLyricsVis.target[i];
+            } else if (isPlaying) {
+                const waveA = 0.5 + 0.5 * Math.sin(t * 3.1 + i * 0.34);
+                const waveB = 0.5 + 0.5 * Math.cos(t * 5.2 - i * 0.21);
+                const pulse = 0.5 + 0.5 * Math.sin(t * 2.2);
+                desired = 0.16 + 0.34 * waveA * waveB + 0.18 * pulse * Math.exp(-i * 0.06);
+            } else {
+                desired = 0.06 + 0.04 * Math.sin(t * 1.4 + i * 0.25);
+            }
+            const rate = desired > noLyricsVis.smoothed[i] ? 0.32 : 0.14;
+            noLyricsVis.smoothed[i] += (desired - noLyricsVis.smoothed[i]) * rate;
+            energy += noLyricsVis.smoothed[i];
+        }
+        energy /= 48;
+
+        const w = wrap.clientWidth;
+        const h = wrap.clientHeight;
+        ctx.clearRect(0, 0, w, h);
+
+        const cx = w * 0.5;
+        const cy = h * 0.5;
+        const size = Math.min(w, h);
+        const baseR = Math.max(66, size * 0.255);
+        const isLight = document.documentElement.getAttribute('data-theme') === 'light';
+        const baseHue = (t * 28) % 360;
+
+        // Resplandor suave de fondo
+        const glowR = baseR * (1.75 + energy * 0.55);
+        const glow = ctx.createRadialGradient(cx, cy, baseR * 0.45, cx, cy, glowR);
+        glow.addColorStop(0, `hsla(${baseHue}, 85%, ${isLight ? 52 : 60}%, ${(0.05 + energy * 0.14).toFixed(3)})`);
+        glow.addColorStop(0.55, `hsla(${(baseHue + 70) % 360}, 88%, ${isLight ? 48 : 56}%, ${(0.04 + energy * 0.09).toFixed(3)})`);
+        glow.addColorStop(1, 'rgba(0,0,0,0)');
+        ctx.fillStyle = glow;
+        ctx.beginPath();
+        ctx.arc(cx, cy, glowR, 0, Math.PI * 2);
+        ctx.fill();
+
+        // Barras radiales de espectro alrededor del círculo
+        ctx.save();
+        ctx.lineCap = 'round';
+        ctx.lineWidth = Math.max(1.6, size * 0.0065);
+        for (let b = 0; b < BARS; b++) {
+            const frac = b / BARS;
+            const angle = frac * Math.PI * 2 - Math.PI * 0.5;
+            const sym = frac <= 0.5 ? frac * 2 : (1 - frac) * 2;
+            const bandIdx = Math.min(47, Math.floor(sym * 44));
+            const amp = noLyricsVis.smoothed[bandIdx];
+            const innerR = baseR * 0.94;
+            const barLen = Math.max(4, size * (0.018 + amp * 0.115));
+            const outerR = innerR + barLen;
+            const hue = (baseHue + frac * 240 + amp * 40) % 360;
+            ctx.strokeStyle = `hsla(${hue}, 92%, ${isLight ? 46 : 64}%, ${(0.28 + amp * 0.62).toFixed(3)})`;
+            ctx.beginPath();
+            ctx.moveTo(cx + Math.cos(angle) * innerR, cy + Math.sin(angle) * innerR);
+            ctx.lineTo(cx + Math.cos(angle) * outerR, cy + Math.sin(angle) * outerR);
+            ctx.stroke();
+        }
+        ctx.restore();
+
+        // Capas de ondas circulares armónicas que cambian de color
+        ctx.save();
+        ctx.globalCompositeOperation = isLight ? 'source-over' : 'lighter';
+        for (let r = 0; r < RINGS; r++) {
+            const rf = r / (RINGS - 1);
+            const ringHueA = (baseHue + r * 36) % 360;
+            const ringHueB = (ringHueA + 135) % 360;
+            const grad = ctx.createLinearGradient(
+                cx - baseR * 1.4, cy - baseR * 1.4,
+                cx + baseR * 1.4, cy + baseR * 1.4
+            );
+            const light = isLight ? 45 : 62;
+            const alpha = (isLight ? 0.34 : 0.42) + (1 - Math.abs(rf - 0.5) * 1.4) * 0.28;
+            grad.addColorStop(0, `hsla(${ringHueA}, 95%, ${light}%, ${alpha.toFixed(3)})`);
+            grad.addColorStop(0.5, `hsla(${(ringHueA + 68) % 360}, 95%, ${light}%, ${(alpha * 0.95).toFixed(3)})`);
+            grad.addColorStop(1, `hsla(${ringHueB}, 95%, ${light}%, ${alpha.toFixed(3)})`);
+
+            const dir = r % 2 === 0 ? 1 : -1;
+            const spin = noLyricsVis.phase * (0.45 + r * 0.11) * dir;
+            const lobesA = 3 + (r % 4);
+            const lobesB = 5 + ((r + 2) % 4);
+            const ringBase = baseR * (0.98 + (rf - 0.5) * 0.18);
+            const waveScale = size * (0.042 + energy * 0.085);
+
+            const pts = new Array(SAMPLES);
+            for (let i = 0; i < SAMPLES; i++) {
+                const frac = i / SAMPLES;
+                const angle = frac * Math.PI * 2;
+                const sym = frac <= 0.5 ? frac * 2 : (1 - frac) * 2;
+                const bIdx = Math.min(47, Math.floor((sym * 36 + r * 3) % 48));
+                const spec = noLyricsVis.smoothed[bIdx];
+                const h1 = Math.sin(angle * lobesA + spin + r * 0.7);
+                const h2 = Math.cos(angle * lobesB - spin * 1.35 + r * 1.1);
+                const disp = (h1 * 0.62 + h2 * 0.38) * waveScale * (0.45 + spec * 1.15);
+                const rad = ringBase + spec * size * 0.032 + disp;
+                pts[i] = [cx + Math.cos(angle) * rad, cy + Math.sin(angle) * rad];
+            }
+
+            ctx.beginPath();
+            const firstMidX = (pts[SAMPLES - 1][0] + pts[0][0]) * 0.5;
+            const firstMidY = (pts[SAMPLES - 1][1] + pts[0][1]) * 0.5;
+            ctx.moveTo(firstMidX, firstMidY);
+            for (let i = 0; i < SAMPLES; i++) {
+                const next = pts[(i + 1) % SAMPLES];
+                const midX = (pts[i][0] + next[0]) * 0.5;
+                const midY = (pts[i][1] + next[1]) * 0.5;
+                ctx.quadraticCurveTo(pts[i][0], pts[i][1], midX, midY);
+            }
+            ctx.closePath();
+            ctx.strokeStyle = grad;
+            ctx.lineWidth = 1.6 + (r === 3 ? 0.9 : 0);
+            ctx.stroke();
+        }
+        ctx.restore();
+
+        noLyricsVis.rafId = requestAnimationFrame(frame);
+    };
+
+    noLyricsVis.rafId = requestAnimationFrame(frame);
+}
+
 async function reloadLyrics(song) {
     try {
+        stopLyricsVisualizer();
         const lyrics = await WaveAPI.call('lyrics.get', song);
         currentLyrics = lyrics;
         const content = document.getElementById('lyrics-content');
@@ -1521,7 +1726,17 @@ async function reloadLyrics(song) {
             content.innerHTML = lyrics.plainLyrics.split('\n').map(l =>
                 `<div class="lyric-line">${escapeHtml(l)}</div>`).join('');
         } else {
-            content.innerHTML = '<div class="empty-state"><div class="empty-icon">♪</div><p>Letra no disponible</p></div>';
+            content.innerHTML =
+                '<div class="no-lyrics-visualizer" id="no-lyrics-visualizer">' +
+                '<canvas id="no-lyrics-canvas"></canvas>' +
+                '<div class="no-lyrics-center">' +
+                '<div class="no-lyrics-note">♪</div>' +
+                '<p>Letra no disponible</p>' +
+                '</div></div>';
+            const panel = document.getElementById('side-panel');
+            if (panel && panel.dataset.mode === 'lyrics' && !panel.classList.contains('closed')) {
+                startLyricsVisualizer();
+            }
         }
         currentLyricIndex = -1;
     } catch (e) { /* ignore lyrics errors */ }
@@ -2250,6 +2465,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.44', title: 'Ondas circulares en canciones sin letra', notes: ['Las canciones sin letra ahora muestran ondas de sonido circulares animadas que cambian de color con el mensaje "Letra no disponible" en el centro'] },
         { ver: 'v2.0.43', title: 'Redimensionado en todas las esquinas y letra interactiva', notes: ['Corregido poder encoger o agrandar la ventana desde cualquier esquina y borde', 'Tocar una línea de la letra sincronizada salta y reproduce desde esa estrofa'] },
         { ver: 'v2.0.42', title: 'Edición real de metadatos, portadas y canciones del celular', notes: ['Editar información en PC ahora guarda título, artista, álbum, género y portada (ID3v2.3 UTF-16) directamente dentro del archivo de audio y actualiza el reproductor', 'Opción "Editar información" habilitada para canciones del celular conectado con actualización de portada y metadatos en vivo', 'Copiar canciones del celular a la computadora también escribe sus metadatos y portada en el archivo'] },
         { ver: 'v2.0.41', title: 'Selección múltiple en canciones del celular', notes: ['Checkboxes, Shift+clic, Ctrl+clic y Ctrl+A habilitados en la lista del celular', 'Barra de selección y menú contextual para copiar varias canciones a la computadora con progreso en tiempo real'] },
