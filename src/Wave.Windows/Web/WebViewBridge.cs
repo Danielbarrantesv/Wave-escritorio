@@ -702,7 +702,7 @@ public class WebViewBridge
                     id3v2.Flags = (TagLib.Id3v2.HeaderFlags)0;
                 }
 
-                var oldFirstArtist = tagFile.Tag.FirstArtist;
+                var oldFirstArtist = tagFile.Tag.FirstPerformer;
                 tagFile.Tag.Title = dbTitle ?? string.Empty;
                 tagFile.Tag.Performers = dbArtist != null ? new[] { dbArtist } : Array.Empty<string>();
                 if (dbArtist != null && (tagFile.Tag.AlbumArtists == null || tagFile.Tag.AlbumArtists.Length == 0 || string.Equals(tagFile.Tag.FirstAlbumArtist, oldFirstArtist, StringComparison.OrdinalIgnoreCase)))
