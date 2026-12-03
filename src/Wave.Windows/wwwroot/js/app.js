@@ -1,5 +1,14 @@
 // Wave App v1.3.0
 let phoneLinkState = { connected: false, active: false, deviceName: '', songCount: 0, host: '', port: 45454 };
+function onCoverImgError(img) {
+    if (!img || !img.parentElement) return;
+    img.outerHTML = '<div class="recent-placeholder"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.18,19.83Q2,18.65 2,17t1.18-2.83T6,13q0.58,0 1.06,0.14T8,13.55V5L20,3V15q0,1.65-1.18,2.82T16,19t-2.82-1.18T12,15t1.18-2.83T16,11q0.57,0 1.06,0.14T18,11.55V7.43L10,9v8q0,1.65-1.17,2.82T6,21T3.18,19.83Z"/></svg></div>';
+}
+function onPlayerCoverError(img) {
+    if (!img || !img.parentElement) return;
+    img.outerHTML = '<div class="placeholder-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="24px" width="24px" fill="currentColor"><path d="M3.18,19.83Q2,18.65 2,17t1.18-2.83T6,13q0.58,0 1.06,0.14T8,13.55V5L20,3V15q0,1.65-1.18,2.82T16,19t-2.82-1.18T12,15t1.18-2.83T16,11q0.57,0 1.06,0.14T18,11.55V7.43L10,9v8q0,1.65-1.17,2.82T6,21T3.18,19.83Z"/></svg></div>';
+    updateSidePanelBackground();
+}
 function toImgSrc(uri) {
     if (!uri) return '';
     if (/^(https?:|data:|file:)/i.test(uri)) return uri;
@@ -618,7 +627,7 @@ async function loadPlaylists() {
         } else {
             const covers = await getPlaylistCovers(pl.id);
             iconHtml = covers.length > 0
-                ? `<div class="playlist-cover-grid">${covers.map(c => `<div style="background-image:url('${toImgSrc(c)}')"></div>`).join('')}</div>`
+                ? `<div class="playlist-cover-grid">${covers.map(c => `<div class="empty"><img src="${toImgSrc(c)}" onerror="this.remove()" /></div>`).join('')}</div>`
                 : '<div class="playlist-cover-grid"><div class="empty"></div><div class="empty"></div><div class="empty"></div><div class="empty"></div></div>';
         }
         el.innerHTML = `${iconHtml}<span>${escapeHtml(pl.name)}</span>`;
@@ -947,7 +956,7 @@ function renderSongRange(startIdx, endIdx) {
         const title = s.displayTitle || s.title || s.fileName || 'Sin título';
         const artist = s.displayArtist || s.artist || 'Artista desconocido';
         const album = s.displayAlbum || s.album || '';
-        const cover = s.artUri ? `<img src="${toImgSrc(s.artUri)}" />` :
+        const cover = s.artUri ? `<img src="${toImgSrc(s.artUri)}" onerror="onCoverImgError(this)" />` :
             `<div class="recent-placeholder"><svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.18,19.83Q2,18.65 2,17t1.18-2.83T6,13q0.58,0 1.06,0.14T8,13.55V5L20,3V15q0,1.65-1.18,2.82T16,19t-2.82-1.18T12,15t1.18-2.83T16,11q0.57,0 1.06,0.14T18,11.55V7.43L10,9v8q0,1.65-1.17,2.82T6,21T3.18,19.83Z"/></svg></div>`;
         const isSelected = selectedSongIds.has(s.id);
         const selClass = isSelected ? ' selected' : '';
@@ -1282,7 +1291,7 @@ function renderRecentSlider() {
     const placeholderSvg = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3.18,19.83Q2,18.65 2,17t1.18-2.83T6,13q0.58,0 1.06,0.14T8,13.55V5L20,3V15q0,1.65-1.18,2.82T16,19t-2.82-1.18T12,15t1.18-2.83T16,11q0.57,0 1.06,0.14T18,11.55V7.43L10,9v8q0,1.65-1.17,2.82T6,21T3.18,19.83Z"/></svg>';
     slider.innerHTML = recents.map(r => {
         const cover = r.artUri
-            ? `<img src="${toImgSrc(r.artUri)}" />`
+            ? `<img src="${toImgSrc(r.artUri)}" onerror="onCoverImgError(this)" />`
             : `<div class="recent-placeholder">${placeholderSvg}</div>`;
         const tooltip = `${r.title || 'Sin título'} — ${r.artist || 'Artista desconocido'}`;
         return `<div class="recent-card" data-id="${r.id}" title="${escapeHtml(tooltip)}">${cover}</div>`;
@@ -1341,7 +1350,7 @@ function renderArtistsSlider() {
 
     slider.innerHTML = artists.map(a => {
         const cover = a.coverUri
-            ? `<img src="${toImgSrc(a.coverUri)}" />`
+            ? `<img src="${toImgSrc(a.coverUri)}" onerror="onCoverImgError(this)" />`
             : `<div class="recent-placeholder">${placeholderSvg}</div>`;
         return `<div class="artist-card" data-artist="${escapeHtml(a.name)}" title="${escapeHtml(a.name)} — ${a.songs.length} canciones">
             <div class="artist-cover">${cover}<span class="count-badge">${a.songs.length}</span></div>
@@ -1411,7 +1420,7 @@ function updatePlayerSongInfo(state) {
     setupMarquee(artistEl, artist);
     const cover = document.getElementById('player-cover');
     if (state.currentSong.artUri)
-        cover.innerHTML = `<img src="${toImgSrc(state.currentSong.artUri)}" />`;
+        cover.innerHTML = `<img src="${toImgSrc(state.currentSong.artUri)}" onerror="onPlayerCoverError(this)" />`;
     else cover.innerHTML = `<div class="placeholder-icon"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" height="24px" width="24px" fill="currentColor"><path d="M3.18,19.83Q2,18.65 2,17t1.18-2.83T6,13q0.58,0 1.06,0.14T8,13.55V5L20,3V15q0,1.65-1.18,2.82T16,19t-2.82-1.18T12,15t1.18-2.83T16,11q0.57,0 1.06,0.14T18,11.55V7.43L10,9v8q0,1.65-1.17,2.82T6,21T3.18,19.83Z"/></svg></div>`;
     const srcBadge = document.getElementById('player-source-badge');
     if (srcBadge) {
@@ -2465,6 +2474,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.45', title: 'Portadas de canciones y playlists del celular', notes: ['Proxy integrado en WebView2 para cargar portadas y carátulas de playlists del celular sin bloqueos ni caídas', 'Respaldo automático al extraer portadas incrustadas en los archivos del celular'] },
         { ver: 'v2.0.44', title: 'Ondas circulares en canciones sin letra', notes: ['Las canciones sin letra ahora muestran ondas de sonido circulares animadas que cambian de color con el mensaje "Letra no disponible" en el centro'] },
         { ver: 'v2.0.43', title: 'Redimensionado en todas las esquinas y letra interactiva', notes: ['Corregido poder encoger o agrandar la ventana desde cualquier esquina y borde', 'Tocar una línea de la letra sincronizada salta y reproduce desde esa estrofa'] },
         { ver: 'v2.0.42', title: 'Edición real de metadatos, portadas y canciones del celular', notes: ['Editar información en PC ahora guarda título, artista, álbum, género y portada (ID3v2.3 UTF-16) directamente dentro del archivo de audio y actualiza el reproductor', 'Opción "Editar información" habilitada para canciones del celular conectado con actualización de portada y metadatos en vivo', 'Copiar canciones del celular a la computadora también escribe sus metadatos y portada en el archivo'] },

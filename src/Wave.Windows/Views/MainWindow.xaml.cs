@@ -196,6 +196,44 @@ public partial class MainWindow : Window
             // funcione para que el usuario pueda mover la ventana arrastrando la titlebar HTML
             try { WebView.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = true; } catch { /* ignore */ }
 
+            var phoneLinkSvc = App.Services.GetService<PhoneLinkService>();
+            WebView.CoreWebView2.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.Image);
+            WebView.CoreWebView2.WebResourceRequested += async (_, args) =>
+            {
+                var uri = args.Request.Uri;
+                if (phoneLinkSvc == null || !phoneLinkSvc.IsPhoneArtUri(uri)) return;
+                var deferral = args.GetDeferral();
+                try
+                {
+                    var result = await phoneLinkSvc.FetchRemoteArtForWebViewAsync(uri);
+                    if (result.HasValue && result.Value.Bytes.Length > 0)
+                    {
+                        var ms = new MemoryStream(result.Value.Bytes, writable: false);
+                        args.Response = WebView.CoreWebView2.Environment.CreateWebResourceResponse(
+                            ms, 200, "OK",
+                            $"Content-Type: {result.Value.ContentType}\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *");
+                    }
+                    else
+                    {
+                        args.Response = WebView.CoreWebView2.Environment.CreateWebResourceResponse(
+                            Stream.Null, 404, "Not Found", "Content-Type: text/plain");
+                    }
+                }
+                catch
+                {
+                    try
+                    {
+                        args.Response = WebView.CoreWebView2.Environment.CreateWebResourceResponse(
+                            Stream.Null, 404, "Not Found", "Content-Type: text/plain");
+                    }
+                    catch { }
+                }
+                finally
+                {
+                    deferral.Complete();
+                }
+            };
+
             // Navegar directamente al index.html via file:// protocol
             var wwwrootPath = Path.Combine(AppContext.BaseDirectory, "wwwroot", "index.html");
             WaveLogger.Info($"Loading WebView2 from: {wwwrootPath}");

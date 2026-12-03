@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.IO;
 using System.Net;
 using System.Net.Http;
@@ -37,6 +38,9 @@ public sealed class PhoneLinkService
     private List<Song> _songs = new();
     private List<Playlist> _playlists = new();
     private Dictionary<long, List<Song>> _playlistSongs = new();
+    private readonly ConcurrentDictionary<string, (byte[] Bytes, string ContentType)> _remoteArtCache = new();
+    private readonly ConcurrentDictionary<string, bool> _remoteArtMissing = new();
+    private readonly SemaphoreSlim _artFetchGate = new(6, 6);
 
     public bool IsConnected { get; private set; }
     public bool IsPhoneViewActive { get; private set; }
@@ -111,6 +115,8 @@ public sealed class PhoneLinkService
             _songs.Clear();
             _playlists.Clear();
             _playlistSongs.Clear();
+            _remoteArtCache.Clear();
+            _remoteArtMissing.Clear();
         }
         if (notifyPhone && !string.IsNullOrEmpty(prevHost) && !string.IsNullOrEmpty(prevCode))
         {
@@ -341,6 +347,8 @@ public sealed class PhoneLinkService
 
         var v = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         var artUrl = hasArt ? $"http://{Host}:{Port}/art/{origId}?code={Uri.EscapeDataString(_code)}&v={v}" : null;
+        foreach (var k in _remoteArtCache.Keys) { if (k.Contains($"/art/{origId}", StringComparison.OrdinalIgnoreCase)) _remoteArtCache.TryRemove(k, out _); }
+        foreach (var k in _remoteArtMissing.Keys) { if (k.Contains($"/art/{origId}", StringComparison.OrdinalIgnoreCase)) _remoteArtMissing.TryRemove(k, out _); }
 
         Song? updatedSong = null;
         lock (_gate)
@@ -458,6 +466,8 @@ public sealed class PhoneLinkService
             _songs = mappedSongs;
             _playlists = mappedPlaylists;
             _playlistSongs = plSongsMap;
+            _remoteArtCache.Clear();
+            _remoteArtMissing.Clear();
         }
     }
 
@@ -859,4 +869,80 @@ public sealed class PhoneLinkService
         return copied;
     }
 
+    public bool IsPhoneArtUri(string? uri)
+    {
+        if (string.IsNullOrEmpty(uri)) return false;
+        string h;
+        int p;
+        lock (_gate)
+        {
+            if (!IsConnected || string.IsNullOrEmpty(Host)) return false;
+            h = Host;
+            p = Port;
+        }
+        if (!Uri.TryCreate(uri, UriKind.Absolute, out var u)) return false;
+        return string.Equals(u.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(u.Host, h, StringComparison.OrdinalIgnoreCase)
+            && u.Port == p
+            && u.AbsolutePath.StartsWith("/art/", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public async Task<(byte[] Bytes, string ContentType)?> FetchRemoteArtForWebViewAsync(string uri, CancellationToken ct = default)
+    {
+        if (_remoteArtCache.TryGetValue(uri, out var cached)) return cached;
+        if (_remoteArtMissing.ContainsKey(uri)) return null;
+
+        string code;
+        lock (_gate)
+        {
+            if (!IsConnected || string.IsNullOrEmpty(_code)) return null;
+            code = _code;
+        }
+
+        await _artFetchGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            if (_remoteArtCache.TryGetValue(uri, out cached)) return cached;
+            if (_remoteArtMissing.ContainsKey(uri)) return null;
+
+            using var reqCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            reqCts.CancelAfter(TimeSpan.FromSeconds(8));
+            using var req = new HttpRequestMessage(HttpMethod.Get, uri);
+            req.Headers.TryAddWithoutValidation("X-Wave-Code", code);
+            using var resp = await _http.SendAsync(req, reqCts.Token).ConfigureAwait(false);
+            if (!resp.IsSuccessStatusCode)
+            {
+                if (resp.StatusCode == HttpStatusCode.NotFound)
+                    _remoteArtMissing[uri] = true;
+                return null;
+            }
+            var bytes = await resp.Content.ReadAsByteArrayAsync(reqCts.Token).ConfigureAwait(false);
+            if (bytes == null || bytes.Length == 0)
+            {
+                _remoteArtMissing[uri] = true;
+                return null;
+            }
+            string ctHeader = resp.Content.Headers.ContentType?.MediaType ?? "";
+            if (string.IsNullOrEmpty(ctHeader))
+            {
+                ctHeader = (bytes.Length >= 4 && bytes[0] == 0x89 && bytes[1] == 0x50)
+                    ? "image/png"
+                    : (bytes.Length >= 12 && bytes[0] == 0x52 && bytes[1] == 0x49 && bytes[8] == 0x57 && bytes[9] == 0x45)
+                        ? "image/webp"
+                        : "image/jpeg";
+            }
+            var entry = (bytes, ctHeader);
+            if (_remoteArtCache.Count > 1500) _remoteArtCache.Clear();
+            _remoteArtCache[uri] = entry;
+            return entry;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            _artFetchGate.Release();
+        }
+    }
 }

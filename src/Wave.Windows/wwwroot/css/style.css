@@ -135,7 +135,8 @@ body { font-family: 'Segoe UI', system-ui, sans-serif; background: var(--bg); co
 .playlist-item:hover { background: var(--surface-light); color: var(--text); transform: translateX(2px); }
 .playlist-item.active { background: var(--surface-light); color: var(--accent); }
 .playlist-cover-grid { width: 32px; height: 32px; border-radius: 4px; display: grid; grid-template-columns: 1fr 1fr; grid-template-rows: 1fr 1fr; gap: 1px; overflow: hidden; flex-shrink: 0; background: var(--surface-light); }
-.playlist-cover-grid > div { background-size: cover; background-position: center; }
+.playlist-cover-grid > div { background: var(--accent-dim); background-size: cover; background-position: center; overflow: hidden; }
+.playlist-cover-grid > div img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .playlist-cover-grid > div.empty { background: var(--accent-dim); }
 
 /* Favoritos big heart icon */
