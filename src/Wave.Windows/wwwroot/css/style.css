@@ -613,7 +613,8 @@ body.grid-view .fav-btn { position: absolute; top: 8px; right: 8px; z-index: 5; 
 /* Lyrics */
 .lyric-line {
     text-align: center;
-    padding: 8px 0;
+    padding: 8px 12px;
+    border-radius: 8px;
     color: rgba(255,255,255,0.6);
     font-size: 16px;
     font-weight: 500;
@@ -621,6 +622,18 @@ body.grid-view .fav-btn { position: absolute; top: 8px; right: 8px; z-index: 5; 
     transition: all 0.35s cubic-bezier(0.16, 1, 0.3, 1);
     opacity: 0.5;
     transform: scale(0.98);
+}
+.lyric-line[data-ts] {
+    cursor: pointer;
+}
+.lyric-line[data-ts]:hover {
+    opacity: 0.92;
+    color: rgba(255,255,255,0.95);
+    background: rgba(255,255,255,0.06);
+}
+html[data-theme="light"] .lyric-line[data-ts]:hover {
+    color: rgba(0,0,0,0.92);
+    background: rgba(0,0,0,0.06);
 }
 .lyric-line.active {
     color: var(--accent);

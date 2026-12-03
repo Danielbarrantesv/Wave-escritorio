@@ -26,6 +26,7 @@ public partial class MainWindow : Window
     {
         InitializeComponent();
         Loaded += MainWindow_Loaded;
+        StateChanged += Window_StateChanged;
         // Intercept WM_GETMINMAXINFO para controlar el maximize
         SourceInitialized += (s, e) =>
         {
@@ -124,27 +125,22 @@ public partial class MainWindow : Window
             Marshal.StructureToPtr(mmi, lParam, true);
             handled = true;
         }
-        else if (msg == WM_NCHITTEST)
+        else if (msg == WM_NCHITTEST && WindowState != WindowState.Maximized)
         {
-            // Permite el resize desde TODOS los bordes y esquinas, no solo la superior izquierda.
-            // Con AllowsTransparency=True, WindowChrome no siempre mapea correctamente los hit-tests
-            // de los bordes, así que lo hacemos manualmente.
-            //
-            // lParam contiene las coordenadas del cursor (LOWORD=x, HIWORD=y) en coords de pantalla.
-            // Convertimos a coords de ventana y miramos en qué borde está.
-            int screenX = (short)(lParam.ToInt32() & 0xFFFF);
-            int screenY = (short)((lParam.ToInt32() >> 16) & 0xFFFF);
+            long lp = lParam.ToInt64();
+            int screenX = unchecked((short)(lp & 0xFFFF));
+            int screenY = unchecked((short)((lp >> 16) & 0xFFFF));
 
-            // Obtener rect de la ventana en coords de pantalla
             GetWindowRect(hwnd, out var rc);
-            const int border = 8; // ResizeBorderThickness del WindowChrome
+            var source = HwndSource.FromHwnd(hwnd);
+            double dpiScale = source?.CompositionTarget?.TransformFromDevice.M11 ?? 1.0;
+            int border = Math.Max(8, (int)Math.Ceiling(10.0 / dpiScale));
 
             bool onLeft = screenX >= rc.Left && screenX < rc.Left + border;
             bool onRight = screenX <= rc.Right && screenX > rc.Right - border;
             bool onTop = screenY >= rc.Top && screenY < rc.Top + border;
             bool onBottom = screenY <= rc.Bottom && screenY > rc.Bottom - border;
 
-            // Esquinas tienen prioridad sobre bordes
             if (onTop && onLeft) { handled = true; return new IntPtr(HTTOPLEFT); }
             if (onTop && onRight) { handled = true; return new IntPtr(HTTOPRIGHT); }
             if (onBottom && onLeft) { handled = true; return new IntPtr(HTBOTTOMLEFT); }
@@ -153,14 +149,37 @@ public partial class MainWindow : Window
             if (onRight) { handled = true; return new IntPtr(HTRIGHT); }
             if (onTop) { handled = true; return new IntPtr(HTTOP); }
             if (onBottom) { handled = true; return new IntPtr(HTBOTTOM); }
-            // Si no está en ningún borde, dejar que WindowChrome lo maneje (HTCLIENT o HTCAPTION)
         }
         return IntPtr.Zero;
     }
 
+    private const int WM_NCLBUTTONDOWN = 0x00A1;
+
     [DllImport("user32.dll")]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+    [DllImport("user32.dll")]
+    private static extern bool ReleaseCapture();
+
+    [DllImport("user32.dll")]
+    private static extern IntPtr SendMessage(IntPtr hWnd, int Msg, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll")]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetCursorPos(out POINT lpPoint);
+
+    public void StartResize(int hitTestCode)
+    {
+        if (WindowState == WindowState.Maximized) return;
+        if (hitTestCode < HTLEFT || hitTestCode > HTBOTTOMRIGHT) return;
+        var hwnd = new WindowInteropHelper(this).Handle;
+        if (hwnd == IntPtr.Zero) return;
+        ReleaseCapture();
+        GetCursorPos(out var pt);
+        IntPtr lParam = new IntPtr(((pt.Y & 0xFFFF) << 16) | (pt.X & 0xFFFF));
+        SendMessage(hwnd, WM_NCLBUTTONDOWN, new IntPtr(hitTestCode), lParam);
+    }
 
     private async void MainWindow_Loaded(object sender, RoutedEventArgs e)
     {
@@ -300,8 +319,12 @@ public partial class MainWindow : Window
     /// </summary>
     private void Window_StateChanged(object? sender, EventArgs e)
     {
-        // No-op: WM_GETMINMAXINFO maneja todo.
-        // (Método conservado para no romper referencias XAML si las hubiera.)
+        if (RootBorder != null)
+        {
+            RootBorder.Padding = WindowState == WindowState.Maximized
+                ? new Thickness(0)
+                : new Thickness(5);
+        }
     }
 
     // === Media key handlers ===

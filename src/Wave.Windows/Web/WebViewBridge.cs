@@ -176,6 +176,8 @@ public class WebViewBridge
             "window.openEqualizer" => OpenEqualizer(),
             "window.exportLogs" => ExportLogs(),
             "window.selectFolder" => SelectFolder(p),
+            "window.startResize" => Invoke(() => StartWindowResize(p)),
+            "window.isMaximized" => Application.Current.MainWindow?.WindowState == WindowState.Maximized,
 
             // Phone Link (Wave Android <-> PC)
             "phone.status" => _phoneLink?.GetStatus() ?? new { connected = false, active = false, deviceName = "", songCount = 0, playlistCount = 0, host = "", port = 45454 },
@@ -1127,4 +1129,12 @@ public class WebViewBridge
         return new { success = true, count = copied, folder = folderPath };
     }
 
+    private void StartWindowResize(JsonElement p)
+    {
+        int edge = p.TryGetProperty("edge", out var el) ? el.GetInt32() : 0;
+        if (Application.Current.MainWindow is MainWindow mw)
+        {
+            mw.StartResize(edge);
+        }
+    }
 }

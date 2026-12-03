@@ -24,8 +24,10 @@
         <CommandBinding Command="{x:Static MediaCommands.PreviousTrack}" Executed="MediaPreviousTrack_Executed" />
         <CommandBinding Command="{x:Static MediaCommands.Stop}" Executed="MediaStop_Executed" />
     </Window.CommandBindings>
-    <Grid>
-        <wv2:WebView2 x:Name="WebView"
-                      NavigationStarting="WebView_NavigationStarting"/>
-    </Grid>
+    <Border x:Name="RootBorder" Padding="5" Background="#01000000">
+        <Grid>
+            <wv2:WebView2 x:Name="WebView"
+                          NavigationStarting="WebView_NavigationStarting"/>
+        </Grid>
+    </Border>
 </Window>

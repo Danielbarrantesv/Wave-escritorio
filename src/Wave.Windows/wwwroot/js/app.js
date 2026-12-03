@@ -56,6 +56,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     };
     bindEvents();
+    initWindowEdgeResize();
     // Cargar y aplicar settings guardadas al iniciar
     let settings = loadSettings();
     applySettings(settings);
@@ -111,6 +112,20 @@ function bindEvents() {
     document.getElementById('btn-fav').onclick = onToggleCurrentFavorite;
     document.getElementById('btn-mini').onclick = onMiniPlayer;
     document.getElementById('btn-lyrics').onclick = onLyrics;
+    const lyricsEl = document.getElementById('lyrics-content');
+    if (lyricsEl) {
+        lyricsEl.addEventListener('click', async (e) => {
+            const lineEl = e.target.closest('.lyric-line[data-ts]');
+            if (!lineEl) return;
+            const ts = parseInt(lineEl.dataset.ts, 10);
+            if (isNaN(ts)) return;
+            await WaveAPI.call('playback.seek', { positionMs: ts });
+            if (!window._lastPlaybackState || !window._lastPlaybackState.isPlaying) {
+                await WaveAPI.call('playback.play');
+            }
+            updateLyricsHighlight(ts);
+        });
+    }
     document.getElementById('btn-eq').onclick = onEqualizer;
     document.getElementById('btn-settings').onclick = onSettings;
     document.getElementById('search').oninput = onSearch;
@@ -290,6 +305,62 @@ function modalConfirmCustom(title, message, btn1Text, btn2Text) {
 // === Window controls ===
 function minimizeWindow() { WaveAPI.call('window.minimize'); }
 function maximizeWindow() { WaveAPI.call('window.maximize'); }
+function getWindowResizeEdge(e) {
+    const EDGE = 6;
+    const w = window.innerWidth;
+    const h = window.innerHeight;
+    const left = e.clientX <= EDGE;
+    const right = e.clientX >= w - EDGE;
+    const top = e.clientY <= EDGE;
+    const bottom = e.clientY >= h - EDGE;
+    if (top && left) return 13;
+    if (top && right) return 14;
+    if (bottom && left) return 16;
+    if (bottom && right) return 17;
+    if (left) return 10;
+    if (right) return 11;
+    if (top) return 12;
+    if (bottom) return 15;
+    return 0;
+}
+function edgeToCursor(edge) {
+    switch (edge) {
+        case 13: case 17: return 'nwse-resize';
+        case 14: case 16: return 'nesw-resize';
+        case 10: case 11: return 'ew-resize';
+        case 12: case 15: return 'ns-resize';
+        default: return '';
+    }
+}
+function initWindowEdgeResize() {
+    let currentEdge = 0;
+    let isMaximized = false;
+    WaveAPI.call('window.isMaximized').then(m => { isMaximized = !!m; }).catch(() => {});
+    window.addEventListener('resize', () => {
+        WaveAPI.call('window.isMaximized').then(m => { isMaximized = !!m; }).catch(() => {});
+    });
+    document.addEventListener('mousemove', (e) => {
+        if (isMaximized) { if (currentEdge) { currentEdge = 0; document.documentElement.style.cursor = ''; } return; }
+        if (e.target && e.target.closest && e.target.closest('.titlebar-btn')) {
+            if (currentEdge) { currentEdge = 0; document.documentElement.style.cursor = ''; }
+            return;
+        }
+        const edge = getWindowResizeEdge(e);
+        if (edge !== currentEdge) {
+            currentEdge = edge;
+            document.documentElement.style.cursor = edgeToCursor(edge);
+        }
+    }, true);
+    document.addEventListener('mousedown', (e) => {
+        if (e.button !== 0 || isMaximized) return;
+        if (e.target && e.target.closest && e.target.closest('.titlebar-btn')) return;
+        const edge = getWindowResizeEdge(e);
+        if (!edge) return;
+        e.preventDefault();
+        e.stopPropagation();
+        WaveAPI.call('window.startResize', { edge });
+    }, true);
+}
 async function closeWindow() {
     const choice = await modalConfirmCustom(t('close_wave'), t('close_wave_msg'),
         t('minimize_to_tray'), t('exit'));
@@ -2179,6 +2250,7 @@ async function settingsReportBug() {
 
 async function settingsShowChangelog() {
     const entries = [
+        { ver: 'v2.0.43', title: 'Redimensionado en todas las esquinas y letra interactiva', notes: ['Corregido poder encoger o agrandar la ventana desde cualquier esquina y borde', 'Tocar una línea de la letra sincronizada salta y reproduce desde esa estrofa'] },
         { ver: 'v2.0.42', title: 'Edición real de metadatos, portadas y canciones del celular', notes: ['Editar información en PC ahora guarda título, artista, álbum, género y portada (ID3v2.3 UTF-16) directamente dentro del archivo de audio y actualiza el reproductor', 'Opción "Editar información" habilitada para canciones del celular conectado con actualización de portada y metadatos en vivo', 'Copiar canciones del celular a la computadora también escribe sus metadatos y portada en el archivo'] },
         { ver: 'v2.0.41', title: 'Selección múltiple en canciones del celular', notes: ['Checkboxes, Shift+clic, Ctrl+clic y Ctrl+A habilitados en la lista del celular', 'Barra de selección y menú contextual para copiar varias canciones a la computadora con progreso en tiempo real'] },
         { ver: 'v2.0.40', title: 'Reconexión limpia PC ↔ Celular', notes: ['Corregido error al desconectar y volver a conectar sin reiniciar las apps', 'Evita bloqueos por código antiguo tras desconexión o cambio de código'] },
