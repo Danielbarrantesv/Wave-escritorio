@@ -290,6 +290,51 @@ public partial class PlaybackController : ObservableObject, IDisposable
         else Apply();
     }
 
+    /// <summary>Actualiza metadatos/portada en la cola y notifica si es la canción actual.</summary>
+    public void UpdateSongMetadataInQueue(long songId, string? title, string? artist, string? album, string? genre, string? artUri, long? fileSize = null)
+    {
+        void Apply()
+        {
+            foreach (var s in _queue)
+            {
+                if (s.Id == songId)
+                {
+                    s.Title = title;
+                    s.Artist = artist;
+                    s.Album = album;
+                    s.Genre = genre;
+                    s.ArtUri = artUri;
+                    if (fileSize.HasValue && fileSize.Value > 0) s.FileSize = fileSize.Value;
+                }
+            }
+            foreach (var s in Queue)
+            {
+                if (s.Id == songId)
+                {
+                    s.Title = title;
+                    s.Artist = artist;
+                    s.Album = album;
+                    s.Genre = genre;
+                    s.ArtUri = artUri;
+                    if (fileSize.HasValue && fileSize.Value > 0) s.FileSize = fileSize.Value;
+                }
+            }
+            if (CurrentSong != null && CurrentSong.Id == songId)
+            {
+                CurrentSong.Title = title;
+                CurrentSong.Artist = artist;
+                CurrentSong.Album = album;
+                CurrentSong.Genre = genre;
+                CurrentSong.ArtUri = artUri;
+                if (fileSize.HasValue && fileSize.Value > 0) CurrentSong.FileSize = fileSize.Value;
+                OnPropertyChanged(nameof(CurrentSong));
+            }
+        }
+        var disp = System.Windows.Application.Current?.Dispatcher;
+        if (disp != null && !disp.CheckAccess()) disp.Invoke(Apply);
+        else Apply();
+    }
+
     /// <summary>Alterna shuffle on/off.</summary>
     public void ToggleShuffle()
     {
